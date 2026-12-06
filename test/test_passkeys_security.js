@@ -1,0 +1,405 @@
+import { Passkeys } from '../src/passkeys.js'
+import { isoBase64URL, isoCBOR, isoUint8Array } from '@simplewebauthn/server/helpers'
+import assert from 'node:assert'
+
+class MockKV {
+  constructor() {
+    this.store = new Map()
+  }
+  async get(key) {
+    return this.store.get(key) || null
+  }
+  async put(key, value) {
+    this.store.set(key, value)
+  }
+  async delete(key) {
+    this.store.delete(key)
+  }
+}
+
+function encodeDerInteger(bytes) {
+  let start = 0
+  while (start < bytes.length - 1 && bytes[start] === 0) {
+    start++
+  }
+  let slice = bytes.slice(start)
+  if (slice[0] & 0x80) {
+    const padded = new Uint8Array(slice.length + 1)
+    padded[0] = 0
+    padded.set(slice, 1)
+    slice = padded
+  }
+  const out = new Uint8Array(2 + slice.length)
+  out[0] = 0x02
+  out[1] = slice.length
+  out.set(slice, 2)
+  return out
+}
+
+function p1363ToDer(sig) {
+  const raw = new Uint8Array(sig)
+  const half = raw.length / 2
+  const rDer = encodeDerInteger(raw.slice(0, half))
+  const sDer = encodeDerInteger(raw.slice(half))
+  const bodyLen = rDer.length + sDer.length
+  const der = new Uint8Array(2 + bodyLen)
+  der[0] = 0x30
+  der[1] = bodyLen
+  der.set(rDer, 2)
+  der.set(sDer, 2 + rDer.length)
+  return der
+}
+
+async function createVirtualAuthenticator(overrideCredentialIdBytes = null) {
+  const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+  const jwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey)
+  const x = isoBase64URL.toBuffer(jwk.x)
+  const y = isoBase64URL.toBuffer(jwk.y)
+  const credentialIdBytes = overrideCredentialIdBytes || crypto.getRandomValues(new Uint8Array(16))
+  const credentialId = isoBase64URL.fromBuffer(credentialIdBytes)
+  const cosePublicKey = isoCBOR.encode(
+    new Map([
+      [1, 2],
+      [3, -7],
+      [-1, 1],
+      [-2, x],
+      [-3, y],
+    ]),
+  )
+
+  return {
+    credentialId,
+    credentialIdBytes,
+    cosePublicKey,
+    async buildRegistrationCredential(challenge, rpId = 'localhost', origin = 'http://localhost:8788', counter = 1) {
+      const rpIdHash = new Uint8Array(await crypto.subtle.digest('SHA-256', isoUint8Array.fromUTF8String(rpId)))
+      const flags = new Uint8Array([0x45])
+      const signCount = new Uint8Array([
+        (counter >>> 24) & 0xff,
+        (counter >>> 16) & 0xff,
+        (counter >>> 8) & 0xff,
+        counter & 0xff,
+      ])
+      const aaguid = new Uint8Array(16)
+      const credIdLen = new Uint8Array([(credentialIdBytes.length >>> 8) & 0xff, credentialIdBytes.length & 0xff])
+      const authData = isoUint8Array.concat([
+        rpIdHash,
+        flags,
+        signCount,
+        aaguid,
+        credIdLen,
+        credentialIdBytes,
+        cosePublicKey,
+      ])
+      const attestationObject = isoCBOR.encode(
+        new Map([
+          ['fmt', 'none'],
+          ['attStmt', new Map()],
+          ['authData', authData],
+        ]),
+      )
+      const clientDataBytes = isoUint8Array.fromUTF8String(
+        JSON.stringify({
+          type: 'webauthn.create',
+          challenge,
+          origin,
+          crossOrigin: false,
+        }),
+      )
+      return {
+        id: credentialId,
+        rawId: credentialId,
+        type: 'public-key',
+        response: {
+          clientDataJSON: isoBase64URL.fromBuffer(clientDataBytes),
+          attestationObject: isoBase64URL.fromBuffer(attestationObject),
+          transports: ['internal'],
+        },
+        authenticatorAttachment: 'platform',
+        clientExtensionResults: {},
+      }
+    },
+    async buildAuthenticationCredential(
+      challenge,
+      userHandleUtf8,
+      counter = 2,
+      rpId = 'localhost',
+      origin = 'http://localhost:8788',
+    ) {
+      const rpIdHash = new Uint8Array(await crypto.subtle.digest('SHA-256', isoUint8Array.fromUTF8String(rpId)))
+      const flags = new Uint8Array([0x05])
+      const signCount = new Uint8Array([
+        (counter >>> 24) & 0xff,
+        (counter >>> 16) & 0xff,
+        (counter >>> 8) & 0xff,
+        counter & 0xff,
+      ])
+      const authData = isoUint8Array.concat([rpIdHash, flags, signCount])
+      const clientDataBytes = isoUint8Array.fromUTF8String(
+        JSON.stringify({
+          type: 'webauthn.get',
+          challenge,
+          origin,
+          crossOrigin: false,
+        }),
+      )
+      const clientDataHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataBytes))
+      const signatureBase = isoUint8Array.concat([authData, clientDataHash])
+      const p1363Sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keyPair.privateKey, signatureBase)
+      const derSig = p1363ToDer(p1363Sig)
+      return {
+        id: credentialId,
+        rawId: credentialId,
+        type: 'public-key',
+        response: {
+          clientDataJSON: isoBase64URL.fromBuffer(clientDataBytes),
+          authenticatorData: isoBase64URL.fromBuffer(authData),
+          signature: isoBase64URL.fromBuffer(derSig),
+          userHandle: isoBase64URL.fromUTF8String(userHandleUtf8),
+        },
+        authenticatorAttachment: 'platform',
+        clientExtensionResults: {},
+      }
+    },
+  }
+}
+
+function makeReq(path, { method = 'POST', cookie = '', body = undefined, rawBody = undefined } = {}) {
+  const headers = new Headers()
+  if (cookie) headers.set('cookie', cookie)
+  if (body !== undefined || rawBody !== undefined) headers.set('content-type', 'application/json')
+  return {
+    request: new Request(`http://localhost:8788${path}`, {
+      method,
+      headers,
+      body: rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+    data: {},
+    env: {},
+  }
+}
+
+async function runSecurityTests() {
+  console.log('Running passkey security tests...')
+  const kv = new MockKV()
+  const passkeys = new Passkeys({
+    baseURL: 'http://localhost:8788/auth',
+    appName: 'Test App',
+    kv,
+  })
+
+  // 1. Unauthenticated new() and create() fail with 401
+  {
+    const unauthNew = await passkeys.new(makeReq('/auth/passkeys/new', { body: {} }))
+    assert.strictEqual(unauthNew.status, 401)
+
+    const unauthCreate = await passkeys.create(makeReq('/auth/passkeys/create', { body: { userId: 'victim' } }))
+    assert.strictEqual(unauthCreate.status, 401)
+
+    // Challenge-only session from start() must also fail on new() and create()
+    const startRes = await passkeys.start(makeReq('/auth/passkeys/start', { body: {} }))
+    assert.strictEqual(startRes.status, 200)
+    const startSetCookie = startRes.headers.get('Set-Cookie')
+    assert(startSetCookie.includes('SameSite=Lax'), 'session cookie should set SameSite=Lax')
+    const challengeSid = startSetCookie.match(/session=([^;]+)/)[1]
+
+    const chalNew = await passkeys.new(makeReq('/auth/passkeys/new', { cookie: `session=${challengeSid}`, body: {} }))
+    assert.strictEqual(chalNew.status, 401)
+
+    const chalCreate = await passkeys.create(
+      makeReq('/auth/passkeys/create', { cookie: `session=${challengeSid}`, body: { userId: 'victim' } }),
+    )
+    assert.strictEqual(chalCreate.status, 401)
+
+    console.log('✔ Security Test 1 passed: unauthenticated and challenge-only sessions rejected with 401')
+  }
+
+  // Seed authenticated sessions for Alice and Bob
+  await kv.put('session-alice-sess', JSON.stringify({ id: 'alice-sess', userId: 'user-alice', email: 'alice@test.io' }))
+  await kv.put('session-bob-sess', JSON.stringify({ id: 'bob-sess', userId: 'user-bob', email: 'bob@test.io' }))
+
+  const aliceAuth = await createVirtualAuthenticator()
+
+  // 2. Cross-user userId tampering on create() fails with 403, omitted/valid userId binds to authenticated user
+  {
+    const newRes = await passkeys.new(makeReq('/auth/passkeys/new', { cookie: 'session=alice-sess', body: {} }))
+    assert.strictEqual(newRes.status, 200)
+    const regOpts = await newRes.json()
+    assert.strictEqual(isoBase64URL.toUTF8String(regOpts.user.id), 'user-alice')
+
+    // Malformed JSON returns 400
+    const badJson = await passkeys.create(
+      makeReq('/auth/passkeys/create', { cookie: 'session=alice-sess', rawBody: '{invalid' }),
+    )
+    assert.strictEqual(badJson.status, 400)
+
+    // Cross-user base64url userId returns 403
+    const crossB64 = await passkeys.create(
+      makeReq('/auth/passkeys/create', {
+        cookie: 'session=alice-sess',
+        body: {
+          userId: isoBase64URL.fromUTF8String('user-bob'),
+          credential: await aliceAuth.buildRegistrationCredential(regOpts.challenge, regOpts.rp.id),
+        },
+      }),
+    )
+    assert.strictEqual(crossB64.status, 403)
+
+    // Cross-user plain userId returns 403
+    const crossPlain = await passkeys.create(
+      makeReq('/auth/passkeys/create', {
+        cookie: 'session=alice-sess',
+        body: {
+          userId: 'user-bob',
+          credential: await aliceAuth.buildRegistrationCredential(regOpts.challenge, regOpts.rp.id),
+        },
+      }),
+    )
+    assert.strictEqual(crossPlain.status, 403)
+    assert.strictEqual(await kv.get('users-user-bob'), null)
+
+    // Omitted userId binds cleanly to authenticated user-alice
+    const validCreate = await passkeys.create(
+      makeReq('/auth/passkeys/create', {
+        cookie: 'session=alice-sess',
+        body: {
+          credential: await aliceAuth.buildRegistrationCredential(regOpts.challenge, regOpts.rp.id),
+        },
+      }),
+    )
+    assert.strictEqual(validCreate.status, 200)
+    assert.deepStrictEqual(await validCreate.json(), { verified: true })
+
+    const storedPasskey = JSON.parse(await kv.get(`passkeys-${aliceAuth.credentialId}`))
+    assert.strictEqual(storedPasskey.webAuthnUserID, 'user-alice')
+
+    // Replaying the consumed challenge fails with 400
+    const aliceAuthReplay = await createVirtualAuthenticator()
+    let replayErr = null
+    try {
+      await passkeys.create(
+        makeReq('/auth/passkeys/create', {
+          cookie: 'session=alice-sess',
+          body: {
+            userId: regOpts.user.id,
+            credential: await aliceAuthReplay.buildRegistrationCredential(regOpts.challenge, regOpts.rp.id),
+          },
+        }),
+      )
+    } catch (e) {
+      replayErr = e
+    }
+    assert(replayErr && replayErr.status === 400, 'replaying consumed registration challenge should fail with 400')
+
+    console.log('✔ Security Test 2 passed: create() enforces userId binding and consumes registration challenge')
+  }
+
+  // 3. Existing credential ID cannot be overwritten by another user (409)
+  {
+    const bobNewRes = await passkeys.new(makeReq('/auth/passkeys/new', { cookie: 'session=bob-sess', body: {} }))
+    assert.strictEqual(bobNewRes.status, 200)
+    const bobRegOpts = await bobNewRes.json()
+
+    const forgedCollisionAuth = await createVirtualAuthenticator(aliceAuth.credentialIdBytes)
+    const collisionRes = await passkeys.create(
+      makeReq('/auth/passkeys/create', {
+        cookie: 'session=bob-sess',
+        body: {
+          userId: bobRegOpts.user.id,
+          credential: await forgedCollisionAuth.buildRegistrationCredential(bobRegOpts.challenge, bobRegOpts.rp.id),
+        },
+      }),
+    )
+    assert.strictEqual(collisionRes.status, 409)
+
+    const storedAlice = JSON.parse(await kv.get(`passkeys-${aliceAuth.credentialId}`))
+    assert.strictEqual(storedAlice.webAuthnUserID, 'user-alice')
+    assert.strictEqual(await kv.get('users-user-bob'), null)
+
+    console.log('✔ Security Test 3 passed: create() rejects duplicate credential ID with 409')
+  }
+
+  // 4. Spoofed userHandle on verify() fails with 401; legitimate verify() succeeds and rotates session
+  {
+    const startRes = await passkeys.start(makeReq('/auth/passkeys/start', { body: {} }))
+    const startSid = startRes.headers.get('Set-Cookie').match(/session=([^;]+)/)[1]
+    const startOpts = await startRes.json()
+
+    // Malformed JSON returns 400
+    const badJsonVerify = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', { cookie: `session=${startSid}`, rawBody: '{bad' }),
+    )
+    assert.strictEqual(badJsonVerify.status, 400)
+
+    // Spoofed userHandle (Alice's credential claiming user-bob) fails with 401
+    const spoofRes = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: `session=${startSid}`,
+        body: {
+          credential: await aliceAuth.buildAuthenticationCredential(startOpts.challenge, 'user-bob', 3, startOpts.rpId),
+        },
+      }),
+    )
+    assert.strictEqual(spoofRes.status, 401)
+    const sessionAfterSpoof = JSON.parse(await kv.get(`session-${startSid}`))
+    assert.strictEqual(sessionAfterSpoof.userId, undefined)
+
+    // Legitimate verify() for user-alice succeeds and rotates session
+    const legitRes = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: `session=${startSid}`,
+        body: {
+          credential: await aliceAuth.buildAuthenticationCredential(
+            startOpts.challenge,
+            'user-alice',
+            4,
+            startOpts.rpId,
+          ),
+        },
+      }),
+    )
+    assert.strictEqual(legitRes.status, 200)
+    assert.deepStrictEqual(await legitRes.json(), { verified: true })
+    const setCookie = legitRes.headers.get('Set-Cookie')
+    assert(setCookie.includes('SameSite=Lax'))
+    const newSid = setCookie.match(/session=([^;]+)/)[1]
+    assert.notStrictEqual(newSid, startSid)
+    assert.strictEqual(await kv.get(`session-${startSid}`), null)
+    const signedInSession = JSON.parse(await kv.get(`session-${newSid}`))
+    assert.strictEqual(signedInSession.userId, 'user-alice')
+    assert.strictEqual(signedInSession.email, 'alice@test.io')
+
+    console.log('✔ Security Test 4 passed: verify() enforces credential ownership and rotates session')
+  }
+
+  // 5. Middleware-populated c.data.user without session cookie works for new() and create()
+  {
+    const cNew = makeReq('/auth/passkeys/new', { body: {} })
+    cNew.data.user = { id: 'user-mw', email: 'mw@test.io' }
+    const mwNewRes = await passkeys.new(cNew)
+    assert.strictEqual(mwNewRes.status, 200)
+    const mwOpts = await mwNewRes.json()
+    assert.strictEqual(isoBase64URL.toUTF8String(mwOpts.user.id), 'user-mw')
+
+    const mwAuth = await createVirtualAuthenticator()
+    const cCreate = makeReq('/auth/passkeys/create', {
+      body: {
+        userId: 'user-mw',
+        credential: await mwAuth.buildRegistrationCredential(mwOpts.challenge, mwOpts.rp.id),
+      },
+    })
+    cCreate.data.user = { id: 'user-mw', email: 'mw@test.io' }
+    const mwCreateRes = await passkeys.create(cCreate)
+    assert.strictEqual(mwCreateRes.status, 200)
+    assert.deepStrictEqual(await mwCreateRes.json(), { verified: true })
+
+    console.log('✔ Security Test 5 passed: new() and create() work with c.data.user auth context')
+  }
+
+  console.log('\nAll passkey security tests passed successfully!')
+}
+
+runSecurityTests().catch((err) => {
+  console.error('Security test failed:', err)
+  process.exit(1)
+})

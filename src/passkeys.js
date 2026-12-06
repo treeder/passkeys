@@ -11,6 +11,33 @@ import { isoBase64URL, isoUint8Array } from '@simplewebauthn/server/helpers'
 import { ConsoleLogger } from 'console-logger'
 import { APIError } from 'api'
 
+function getStoredCredentialId(record) {
+  if (!record || typeof record !== 'object') return null
+  const raw = record.id ?? record.credentialID
+  if (typeof raw === 'string' && raw) return raw
+  if (raw && typeof raw === 'object') {
+    try {
+      const bytes = raw instanceof Uint8Array ? raw : Uint8Array.from(Object.values(raw))
+      if (bytes.length > 0) {
+        return isoBase64URL.fromBuffer(bytes)
+      }
+    } catch {}
+  }
+  return null
+}
+
+function matchesAuthenticatedUserId(providedUserId, authUserId) {
+  if (typeof providedUserId !== 'string' || !providedUserId) return false
+  if (providedUserId === authUserId) return true
+  const trimmed = isoBase64URL.trimPadding(providedUserId)
+  if (trimmed && isoBase64URL.isBase64URL(trimmed)) {
+    try {
+      if (isoBase64URL.toUTF8String(trimmed) === authUserId) return true
+    } catch {}
+  }
+  return false
+}
+
 /**
  * @typedef {Object} PasskeysOptions
  * @property {String} [appName] - the name of your app
@@ -153,14 +180,18 @@ export class Passkeys {
 
   async new(c) {
     let sess = await getSession(this.c2(c))
-    let emailOrId = sess.email || sess.userId
+    const rawUserId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
+    if (!rawUserId) {
+      return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
+    }
+    const userId = String(rawUserId)
+    const email = sess.email || c.data?.user?.email
+    const emailOrId = email || userId
 
     let user = null
-    if (sess.userId) {
-      let r = await this.opts.kv.get(`users-${sess.userId}`)
-      if (r) {
-        user = JSON.parse(r)
-      }
+    let r = await this.opts.kv.get(`users-${userId}`)
+    if (r) {
+      user = JSON.parse(r)
     }
 
     const excludeCredentials =
@@ -174,7 +205,7 @@ export class Passkeys {
     let options = {
       rpName: this.opts.appName,
       rpID: cookieDomain(this.c2(c), this.opts.domainLevels),
-      userID: isoUint8Array.fromUTF8String(sess.userId), // isoBase64URL.fromBuffer(c.req.userId),
+      userID: isoUint8Array.fromUTF8String(userId),
       userName: emailOrId || 'user',
       userDisplayName: emailOrId || 'user', // - can add this for a real username
       /** @type {'none'} */
@@ -191,7 +222,7 @@ export class Passkeys {
     }
     const res = await generateRegistrationOptions(options)
 
-    await this.putChallenge(c, sess.userId, emailOrId, res.challenge)
+    await this.putChallenge(c, userId, emailOrId, res.challenge)
 
     return Response.json(res)
   }
@@ -210,41 +241,73 @@ export class Passkeys {
   }
 
   async create(c) {
-    const input = await c.request.json()
-
-    let userId = input.userId
-    try {
-      userId = isoBase64URL.toUTF8String(userId)
-    } catch (e) {}
-
     let sess = await getSession(this.c2(c))
-    let emailOrId = sess.email || sess.userId || userId
+    const rawUserId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
+    if (!rawUserId) {
+      return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
+    }
+    const userId = String(rawUserId)
+    const email = sess.email || c.data?.user?.email
 
-    let r = await this.opts.kv.get(`challenge-${emailOrId}`)
-    if (!r && sess.userId) {
-      r = await this.opts.kv.get(`challenge-${sess.userId}`)
+    let input
+    try {
+      input = await c.request.json()
+    } catch {
+      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
+    }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
+    }
+
+    if (input.userId !== undefined && input.userId !== null && !matchesAuthenticatedUserId(input.userId, userId)) {
+      return Response.json({ error: { message: 'Forbidden' } }, { status: 403 })
+    }
+    if (!input.credential || typeof input.credential !== 'object' || Array.isArray(input.credential)) {
+      return Response.json({ error: { message: 'Invalid credential' } }, { status: 400 })
+    }
+
+    const emailOrId = email || userId
+    let challengeKey = `challenge-${emailOrId}`
+    let r = await this.opts.kv.get(challengeKey)
+    if (!r && emailOrId !== userId) {
+      challengeKey = `challenge-${userId}`
+      r = await this.opts.kv.get(challengeKey)
     }
     if (!r) {
       throw new APIError('Registration challenge expired or missing. Please try again.', { status: 400 })
     }
-    r = JSON.parse(r)
-    if (!r || !r.challenge) {
+    try {
+      r = JSON.parse(r)
+    } catch {
       throw new APIError('Invalid registration challenge. Please try again.', { status: 400 })
     }
-    let verification = await verifyRegistrationResponse({
-      response: input.credential,
-      expectedChallenge: r.challenge,
-      expectedOrigin: hostURL(c),
-      expectedRPID: cookieDomain(this.c2(c), this.opts.domainLevels),
-      requireUserVerification: false,
-    })
+    if (!r || !r.challenge || (r.userId && String(r.userId) !== userId)) {
+      throw new APIError('Invalid registration challenge. Please try again.', { status: 400 })
+    }
+    let verification
+    try {
+      verification = await verifyRegistrationResponse({
+        response: input.credential,
+        expectedChallenge: r.challenge,
+        expectedOrigin: hostURL(c),
+        expectedRPID: cookieDomain(this.c2(c), this.opts.domainLevels),
+        requireUserVerification: false,
+      })
+    } catch (error) {
+      return Response.json({ error: { message: error?.message || 'Passkey verification failed' } }, { status: 400 })
+    }
     if (!verification.verified) return Response.json({ error: { message: 'verification failed' } }, { status: 401 })
 
     // store authenticator info in db
     const { registrationInfo } = verification
     const { credential, credentialDeviceType, credentialBackedUp } = registrationInfo
+    const existingPasskey = await this.opts.kv.get(`passkeys-${credential.id}`)
+    if (existingPasskey) {
+      return Response.json({ error: { message: 'Passkey credential already registered' } }, { status: 409 })
+    }
+
     const newPasskey = {
-      // Created by `generateRegistrationOptions()` in Step 1
+      // Bound to the authenticated user ID
       webAuthnUserID: userId,
       // A unique identifier for the credential
       id: credential.id,
@@ -272,15 +335,15 @@ export class Passkeys {
     if (!user) {
       user = {
         id: userId,
-        email: sess.email,
+        email,
         passkeys: [],
       }
     }
     if (!Array.isArray(user.passkeys)) {
       user.passkeys = []
     }
-    if (sess.email && !user.email) {
-      user.email = sess.email
+    if (email && !user.email) {
+      user.email = email
     }
     const existingIndex = user.passkeys.findIndex((pk) => pk.id === newPasskey.id)
     if (existingIndex >= 0) {
@@ -289,6 +352,14 @@ export class Passkeys {
       user.passkeys.push(newPasskey)
     }
     await this.opts.kv.put(`users-${userId}`, JSON.stringify(user))
+
+    if (typeof this.opts.kv.delete === 'function') {
+      try {
+        await this.opts.kv.delete(challengeKey)
+      } catch (e) {
+        this.opts.logger.log('Failed to delete registration challenge:', e)
+      }
+    }
 
     return Response.json({ verified: verification.verified })
   }
@@ -322,24 +393,84 @@ export class Passkeys {
   }
 
   async verify(c) {
-    let input = await c.request.json()
-    let userId = input.credential.response.userHandle
-    userId = isoBase64URL.toUTF8String(userId)
-
-    let passkey = await this.opts.kv.get(`passkeys-${input.credential.id}`)
-    if (!passkey) {
-      throw new Error(`Could not find passkey for user ${userId}`)
+    let input
+    try {
+      input = await c.request.json()
+    } catch {
+      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
     }
-    passkey = JSON.parse(passkey)
-    const shallowCopy = { ...passkey }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
+    }
+
+    const credId = input?.credential?.id
+    const rawUserHandle = input?.credential?.response?.userHandle
+    if (typeof credId !== 'string' || !credId.trim() || typeof rawUserHandle !== 'string' || !rawUserHandle.trim()) {
+      return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
+    }
+
+    const cleanUserHandle = isoBase64URL.trimPadding(rawUserHandle)
+    if (!cleanUserHandle || !isoBase64URL.isBase64URL(cleanUserHandle)) {
+      return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
+    }
+
+    let claimedUserId
+    try {
+      claimedUserId = isoBase64URL.toUTF8String(cleanUserHandle)
+    } catch {
+      return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
+    }
+    if (!claimedUserId) {
+      return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
+    }
+
+    let passkeyRaw = await this.opts.kv.get(`passkeys-${credId}`)
+    if (!passkeyRaw) {
+      return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
+    }
+    let passkey
+    try {
+      passkey = JSON.parse(passkeyRaw)
+    } catch {
+      return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
+    }
+    const storedId = getStoredCredentialId(passkey)
+    if (
+      !passkey ||
+      typeof passkey.webAuthnUserID !== 'string' ||
+      !passkey.webAuthnUserID ||
+      passkey.webAuthnUserID !== claimedUserId ||
+      (storedId && storedId !== credId) ||
+      !passkey.publicKey
+    ) {
+      return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
+    }
+
+    const userId = passkey.webAuthnUserID
+    const credentialId = storedId || credId
+    const shallowCopy = { ...passkey, id: credentialId }
 
     let sessionData = await getSession(this.c2(c))
     let challenge = sessionData.challenge
+    if (!challenge) {
+      return Response.json({ error: { message: 'Authentication challenge expired or missing' } }, { status: 401 })
+    }
 
-    passkey.id = isoBase64URL.fromBuffer(passkey.id) // Uint8Array.from(Object.values(authenticator.credentialID))
-    passkey.publicKey = Uint8Array.from(Object.values(passkey.publicKey)) // isoBase64URL.fromBuffer(authenticator.credentialPublicKey) // Uint8Array.from(Object.values(authenticator.credentialPublicKey))
+    const credentialResponse =
+      cleanUserHandle !== rawUserHandle
+        ? {
+            ...input.credential,
+            response: {
+              ...input.credential.response,
+              userHandle: cleanUserHandle,
+            },
+          }
+        : input.credential
+
+    passkey.id = credentialId
+    passkey.publicKey = Uint8Array.from(Object.values(passkey.publicKey))
     let vdata = {
-      response: input.credential,
+      response: credentialResponse,
       expectedChallenge: challenge,
       expectedOrigin: hostURL(c),
       expectedRPID: cookieDomain(c, this.opts.domainLevels),
@@ -401,7 +532,7 @@ export class Passkeys {
 
   async check(c) {
     let sess = await getSession(this.c2(c))
-    let userId = sess.userId || c.data?.user?.id || c.data?.userID
+    let userId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
     if (!userId) {
       throw new APIError(`Not logged in`, { status: 401 })
     }
@@ -416,7 +547,7 @@ export class Passkeys {
 
   async list(c) {
     let sess = await getSession(this.c2(c))
-    let userId = sess.userId || c.data?.user?.id || c.data?.userID
+    let userId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
     if (!userId) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }
@@ -440,7 +571,7 @@ export class Passkeys {
 
   async delete(c) {
     let sess = await getSession(this.c2(c))
-    let userId = sess.userId || c.data?.user?.id || c.data?.userID
+    let userId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
     if (!userId) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }

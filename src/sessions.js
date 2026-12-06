@@ -52,6 +52,7 @@ async function putSession(c, sessionID, sessionData, options = {}) {
     serialize('session', sessionID, {
       path: '/',
       secure: true,
+      sameSite: 'lax',
       domain: cookieDomain(c, options.domainLevels),
       // httpOnly: true,
       maxAge: maxAge,
