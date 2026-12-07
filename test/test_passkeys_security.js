@@ -291,6 +291,46 @@ async function runSecurityTests() {
     }
     assert(replayErr && replayErr.status === 400, 'replaying consumed registration challenge should fail with 400')
 
+    // Passing create() with base64url-encoded userId (matches sign-in.js production flow)
+    const newResB64 = await passkeys.new(makeReq('/auth/passkeys/new', { cookie: 'session=alice-sess', body: {} }))
+    assert.strictEqual(newResB64.status, 200)
+    const regOptsB64 = await newResB64.json()
+    const aliceAuthB64 = await createVirtualAuthenticator()
+    const validB64Create = await passkeys.create(
+      makeReq('/auth/passkeys/create', {
+        cookie: 'session=alice-sess',
+        body: {
+          userId: regOptsB64.user.id,
+          credential: await aliceAuthB64.buildRegistrationCredential(regOptsB64.challenge, regOptsB64.rp.id),
+        },
+      }),
+    )
+    assert.strictEqual(validB64Create.status, 200)
+    assert.deepStrictEqual(await validB64Create.json(), { verified: true })
+
+    // Challenge record missing userId must fail closed with 400
+    await kv.put('challenge-alice@test.io', JSON.stringify({ challenge: regOptsB64.challenge }))
+    let missingChallengeUserErr = null
+    try {
+      await passkeys.create(
+        makeReq('/auth/passkeys/create', {
+          cookie: 'session=alice-sess',
+          body: {
+            userId: regOptsB64.user.id,
+            credential: await (
+              await createVirtualAuthenticator()
+            ).buildRegistrationCredential(regOptsB64.challenge, regOptsB64.rp.id),
+          },
+        }),
+      )
+    } catch (e) {
+      missingChallengeUserErr = e
+    }
+    assert(
+      missingChallengeUserErr && missingChallengeUserErr.status === 400,
+      'challenge record lacking userId must fail closed with 400',
+    )
+
     console.log('✔ Security Test 2 passed: create() enforces userId binding and consumes registration challenge')
   }
 
@@ -344,18 +384,62 @@ async function runSecurityTests() {
     const sessionAfterSpoof = JSON.parse(await kv.get(`session-${startSid}`))
     assert.strictEqual(sessionAfterSpoof.userId, undefined)
 
-    // Legitimate verify() for user-alice succeeds and rotates session
-    const legitRes = await passkeys.verify(
+    // Negative verify() cases: missing challenge, omitted/invalid userHandle, unknown credential.id
+    const noChallengeVerify = await passkeys.verify(
       makeReq('/auth/passkeys/verify', {
-        cookie: `session=${startSid}`,
         body: {
           credential: await aliceAuth.buildAuthenticationCredential(
             startOpts.challenge,
             'user-alice',
-            4,
+            3,
             startOpts.rpId,
           ),
         },
+      }),
+    )
+    assert.strictEqual(noChallengeVerify.status, 401)
+    assert.strictEqual((await noChallengeVerify.json()).error.message, 'Authentication challenge expired or missing')
+
+    const noUserHandleVerify = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: `session=${startSid}`,
+        body: { credential: { id: aliceAuth.credentialId, response: {} } },
+      }),
+    )
+    assert.strictEqual(noUserHandleVerify.status, 401)
+
+    const badB64Verify = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: `session=${startSid}`,
+        body: { credential: { id: aliceAuth.credentialId, response: { userHandle: 'not valid base64url!!!' } } },
+      }),
+    )
+    assert.strictEqual(badB64Verify.status, 401)
+
+    const unknownCredVerify = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: `session=${startSid}`,
+        body: {
+          credential: {
+            id: 'unknown-cred-id',
+            response: { userHandle: isoBase64URL.fromUTF8String('user-alice') },
+          },
+        },
+      }),
+    )
+    assert.strictEqual(unknownCredVerify.status, 401)
+
+    // Legitimate verify() for user-alice succeeds and rotates session
+    const legitCredential = await aliceAuth.buildAuthenticationCredential(
+      startOpts.challenge,
+      'user-alice',
+      4,
+      startOpts.rpId,
+    )
+    const legitRes = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: `session=${startSid}`,
+        body: { credential: legitCredential },
       }),
     )
     assert.strictEqual(legitRes.status, 200)
@@ -368,6 +452,22 @@ async function runSecurityTests() {
     const signedInSession = JSON.parse(await kv.get(`session-${newSid}`))
     assert.strictEqual(signedInSession.userId, 'user-alice')
     assert.strictEqual(signedInSession.email, 'alice@test.io')
+
+    // Replaying the same verified assertion after session rotation must fail with 401
+    const replayOldCookie = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: `session=${startSid}`,
+        body: { credential: legitCredential },
+      }),
+    )
+    assert.strictEqual(replayOldCookie.status, 401)
+    const replayNewCookie = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: `session=${newSid}`,
+        body: { credential: legitCredential },
+      }),
+    )
+    assert.strictEqual(replayNewCookie.status, 401)
 
     console.log('✔ Security Test 4 passed: verify() enforces credential ownership and rotates session')
   }
@@ -393,7 +493,32 @@ async function runSecurityTests() {
     assert.strictEqual(mwCreateRes.status, 200)
     assert.deepStrictEqual(await mwCreateRes.json(), { verified: true })
 
-    console.log('✔ Security Test 5 passed: new() and create() work with c.data.user auth context')
+    // Numeric userId (e.g. integer DB primary key) works for new() and create() without crossing partial session email
+    await kv.put('session-stale-email-only', JSON.stringify({ id: 'stale-email-only', email: 'wrong@stale.io' }))
+    const cNumNew = makeReq('/auth/passkeys/new', { cookie: 'session=stale-email-only', body: {} })
+    cNumNew.data.user = { id: 42, email: 'num42@test.io' }
+    const numNewRes = await passkeys.new(cNumNew)
+    assert.strictEqual(numNewRes.status, 200)
+    const numOpts = await numNewRes.json()
+    assert.strictEqual(isoBase64URL.toUTF8String(numOpts.user.id), '42')
+    assert.strictEqual(numOpts.user.name, 'num42@test.io')
+
+    const numAuth = await createVirtualAuthenticator()
+    const cNumCreate = makeReq('/auth/passkeys/create', {
+      cookie: 'session=stale-email-only',
+      body: {
+        userId: 42,
+        credential: await numAuth.buildRegistrationCredential(numOpts.challenge, numOpts.rp.id),
+      },
+    })
+    cNumCreate.data.user = { id: 42, email: 'num42@test.io' }
+    const numCreateRes = await passkeys.create(cNumCreate)
+    assert.strictEqual(numCreateRes.status, 200)
+    assert.deepStrictEqual(await numCreateRes.json(), { verified: true })
+    const storedNumUser = JSON.parse(await kv.get('users-42'))
+    assert.strictEqual(storedNumUser.email, 'num42@test.io')
+
+    console.log('✔ Security Test 5 passed: new() and create() work with c.data.user and numeric userId')
   }
 
   console.log('\nAll passkey security tests passed successfully!')

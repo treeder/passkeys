@@ -27,6 +27,9 @@ function getStoredCredentialId(record) {
 }
 
 function matchesAuthenticatedUserId(providedUserId, authUserId) {
+  if (typeof providedUserId === 'number' && Number.isFinite(providedUserId)) {
+    return String(providedUserId) === authUserId
+  }
   if (typeof providedUserId !== 'string' || !providedUserId) return false
   if (providedUserId === authUserId) return true
   const trimmed = isoBase64URL.trimPadding(providedUserId)
@@ -178,14 +181,30 @@ export class Passkeys {
     })
   }
 
+  async getAuthenticatedUser(c) {
+    const sess = await getSession(this.c2(c))
+    if (sess.userId !== undefined && sess.userId !== null && String(sess.userId) !== '') {
+      return {
+        userId: String(sess.userId),
+        email: sess.email || undefined,
+      }
+    }
+    const ctxUserId = c.data?.user?.id ?? c.data?.userId ?? c.data?.userID
+    if (ctxUserId !== undefined && ctxUserId !== null && String(ctxUserId) !== '') {
+      return {
+        userId: String(ctxUserId),
+        email: c.data?.user?.email || undefined,
+      }
+    }
+    return null
+  }
+
   async new(c) {
-    let sess = await getSession(this.c2(c))
-    const rawUserId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
-    if (!rawUserId) {
+    const authUser = await this.getAuthenticatedUser(c)
+    if (!authUser) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }
-    const userId = String(rawUserId)
-    const email = sess.email || c.data?.user?.email
+    const { userId, email } = authUser
     const emailOrId = email || userId
 
     let user = null
@@ -241,13 +260,11 @@ export class Passkeys {
   }
 
   async create(c) {
-    let sess = await getSession(this.c2(c))
-    const rawUserId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
-    if (!rawUserId) {
+    const authUser = await this.getAuthenticatedUser(c)
+    if (!authUser) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }
-    const userId = String(rawUserId)
-    const email = sess.email || c.data?.user?.email
+    const { userId, email } = authUser
 
     let input
     try {
@@ -281,7 +298,7 @@ export class Passkeys {
     } catch {
       throw new APIError('Invalid registration challenge. Please try again.', { status: 400 })
     }
-    if (!r || !r.challenge || (r.userId && String(r.userId) !== userId)) {
+    if (!r || !r.challenge || !r.userId || String(r.userId) !== userId) {
       throw new APIError('Invalid registration challenge. Please try again.', { status: 400 })
     }
     let verification
@@ -424,6 +441,12 @@ export class Passkeys {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }
 
+    let sessionData = await getSession(this.c2(c))
+    let challenge = sessionData.challenge
+    if (!challenge) {
+      return Response.json({ error: { message: 'Authentication challenge expired or missing' } }, { status: 401 })
+    }
+
     let passkeyRaw = await this.opts.kv.get(`passkeys-${credId}`)
     if (!passkeyRaw) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
@@ -440,21 +463,16 @@ export class Passkeys {
       typeof passkey.webAuthnUserID !== 'string' ||
       !passkey.webAuthnUserID ||
       passkey.webAuthnUserID !== claimedUserId ||
-      (storedId && storedId !== credId) ||
+      !storedId ||
+      storedId !== credId ||
       !passkey.publicKey
     ) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }
 
     const userId = passkey.webAuthnUserID
-    const credentialId = storedId || credId
+    const credentialId = storedId
     const shallowCopy = { ...passkey, id: credentialId }
-
-    let sessionData = await getSession(this.c2(c))
-    let challenge = sessionData.challenge
-    if (!challenge) {
-      return Response.json({ error: { message: 'Authentication challenge expired or missing' } }, { status: 401 })
-    }
 
     const credentialResponse =
       cleanUserHandle !== rawUserHandle
@@ -531,11 +549,11 @@ export class Passkeys {
   }
 
   async check(c) {
-    let sess = await getSession(this.c2(c))
-    let userId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
-    if (!userId) {
+    const authUser = await this.getAuthenticatedUser(c)
+    if (!authUser) {
       throw new APIError(`Not logged in`, { status: 401 })
     }
+    const { userId } = authUser
     let user = await this.opts.kv.get(`users-${userId}`)
     if (!user) {
       return Response.json({ message: '0 passkeys found', numPasskeys: 0 })
@@ -546,11 +564,11 @@ export class Passkeys {
   }
 
   async list(c) {
-    let sess = await getSession(this.c2(c))
-    let userId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
-    if (!userId) {
+    const authUser = await this.getAuthenticatedUser(c)
+    if (!authUser) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }
+    const { userId } = authUser
     let userRaw = await this.opts.kv.get(`users-${userId}`)
     let passkeysList = []
     if (userRaw) {
@@ -570,11 +588,11 @@ export class Passkeys {
   }
 
   async delete(c) {
-    let sess = await getSession(this.c2(c))
-    let userId = sess.userId || c.data?.user?.id || c.data?.userId || c.data?.userID
-    if (!userId) {
+    const authUser = await this.getAuthenticatedUser(c)
+    if (!authUser) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }
+    const { userId } = authUser
     let passkeyId = c.params?.catchall?.[2] || c.params?.id
     if (!passkeyId) {
       try {
