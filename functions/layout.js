@@ -2,7 +2,7 @@ import { slot } from 'rend'
 
 export async function layout(d) {
   return `
-    ${header(d)}
+    ${await header(d)}
 
     <div class="container">
         <div class="flex g12">
@@ -15,31 +15,46 @@ export async function layout(d) {
     `
 }
 
-export function header(d) {
+export async function header(d) {
   return `
   <!DOCTYPE html>
   <html>
   <head>
     <title>Pass Keys Demo</title>
-    <link rel="stylesheet" href="/css/styles.css">
 
     <script type="importmap">
     {
       "imports": {
-        "lit": "https://cdn.jsdelivr.net/npm/lit@3/index.js",
+        "lit": "https://cdn.jsdelivr.net/gh/lit/dist@3/all/lit-all.min.js",
         "lit/": "https://cdn.jsdelivr.net/npm/lit@3/",
+        "lit/directives/class-map.js": "https://cdn.jsdelivr.net/gh/lit/dist@3/all/lit-all.min.js",
+        "lit/directives/live.js": "https://cdn.jsdelivr.net/gh/lit/dist@3/all/lit-all.min.js",
+        "lit/directives/style-map.js": "https://cdn.jsdelivr.net/gh/lit/dist@3/all/lit-all.min.js",
+        "lit/static-html.js": "https://cdn.jsdelivr.net/npm/lit-html@3/static.js",
         "@lit/localize": "https://cdn.jsdelivr.net/npm/@lit/localize/lit-localize.js",
-        "@lit/reactive-element": "https://cdn.jsdelivr.net/npm/@lit/reactive-element@1/reactive-element.js",
+        "@lit/reactive-element": "https://cdn.jsdelivr.net/gh/lit/dist@3/all/lit-all.min.js",
         "@lit/reactive-element/": "https://cdn.jsdelivr.net/npm/@lit/reactive-element@1/",
-        "lit-element/lit-element.js": "https://cdn.jsdelivr.net/npm/lit-element@4/lit-element.js",
-        "lit-html": "https://cdn.jsdelivr.net/npm/lit-html@3/lit-html.js",
+        "lit-element/lit-element.js": "https://cdn.jsdelivr.net/gh/lit/dist@3/all/lit-all.min.js",
+        "lit-html": "https://cdn.jsdelivr.net/gh/lit/dist@3/all/lit-all.min.js",
         "lit-html/": "https://cdn.jsdelivr.net/npm/lit-html@3/",
+        "https://cdn.jsdelivr.net/npm/lit-html@3/lit-html.js": "https://cdn.jsdelivr.net/gh/lit/dist@3/all/lit-all.min.js",
+        "@simplewebauthn/browser": "https://cdn.jsdelivr.net/npm/@simplewebauthn/browser@13/+esm",
         "material/": "https://cdn.jsdelivr.net/gh/treeder/material@2.11/",
         "api": "https://cdn.jsdelivr.net/gh/treeder/api@1/api.js",
         "state": "https://cdn.jsdelivr.net/gh/treeder/state@3/state.js"
       }
     }
     </script>
+
+    <link rel="modulepreload" href="/components/sign-in-button.js">
+    <link rel="modulepreload" href="https://cdn.jsdelivr.net/gh/lit/dist@3/all/lit-all.min.js">
+    <link rel="modulepreload" href="https://cdn.jsdelivr.net/gh/treeder/material@2.11/buttons/button.js">
+    <link rel="modulepreload" href="https://cdn.jsdelivr.net/gh/treeder/state@3/state.js">
+    <link rel="modulepreload" href="/js/signout.js">
+    <link rel="modulepreload" href="/js/cookies.js">
+    <script type="module" src="/components/sign-in-button.js"></script>
+    ${await slot('head', d)}
+    <link rel="stylesheet" href="/css/styles.css">
 
   </head>
 <body>
@@ -49,9 +64,6 @@ export function header(d) {
 
 function nav(d) {
   return `
-  <script type="module">
-    import '/components/sign-in-button.js'
-  </script>
   <div style="background-color: #eee; margin-bottom: 20px; padding-top: 10px; padding-bottom: 10px;">
       <div class="flex jcsb g12 pl12 pr12 aic">
           <div class="flex g12 aic">

@@ -3,7 +3,7 @@ import 'material/buttons/button.js'
 import 'material/text/text-field.js'
 import { api } from 'api'
 import state from 'state'
-import { startRegistration, startAuthentication } from '../js/auth.js'
+import { startRegistration, startAuthentication } from '@simplewebauthn/browser'
 import { styles as sharedStyles } from '../css/styles.js'
 import { signOut } from '../js/signout.js'
 
@@ -57,17 +57,31 @@ export class SignIn extends LitElement {
       }
     }
 
+    if (typeof window.__passkeysStartup?.capable === 'boolean') {
+      this.capable = window.__passkeysStartup.capable
+    }
+    if (this.dataset.hasPasskey === 'true' || this.dataset.hasPasskey === 'false') {
+      this.hasPasskey = this.dataset.hasPasskey === 'true'
+    }
+
     this.checkCapabilities()
   }
 
   async checkCapabilities() {
-    if (window.PublicKeyCredential) {
+    const startup = window.__passkeysStartup
+    if (typeof startup?.capable === 'boolean') {
+      this.capable = startup.capable
+    } else if (startup?.capablePromise) {
+      this.capable = await startup.capablePromise
+    } else if (window.PublicKeyCredential) {
       this.capable = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
     }
     if (!this.capable) return
 
     if (!this.isLoggedIn()) {
       this.signin2(true) // to start conditional UI
+    } else if (this.dataset.hasPasskey === 'true' || this.dataset.hasPasskey === 'false') {
+      this.hasPasskey = this.dataset.hasPasskey === 'true'
     } else {
       // see if we have a passkey
       try {
@@ -243,10 +257,17 @@ export class SignIn extends LitElement {
     this.error = null
     let challenge
     try {
-      challenge = await api(`${this.baseURL}/passkeys/start`, {
-        method: 'POST',
-        body: {},
-      })
+      const startup = window.__passkeysStartup
+      if (startup?.challengePromise && startup.baseURL === this.baseURL) {
+        const prefetchedChallenge = startup.challengePromise
+        startup.challengePromise = null
+        challenge = await prefetchedChallenge
+      } else {
+        challenge = await api(`${this.baseURL}/passkeys/start`, {
+          method: 'POST',
+          body: {},
+        })
+      }
 
       // Pass the options to the authenticator and wait for a response
       let cred
