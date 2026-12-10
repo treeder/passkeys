@@ -37,7 +37,7 @@ let passkeys = new Passkeys({
   appName: 'Passkeys demo', // the name of your app
   baseURL: `${hostURL(c)}/auth`, // base URL of your app including path up to the endpoints below
   afterEmailVerifyURL: `${hostURL(c)}/signin`, // URL to redirect to after email verification
-  kv: c.env.KV, // a key value store with 2 functions: `put(key, value)` and `get(key)`
+  kv: c.env.KV, // a key value store with 3 functions: `put(key, value)`, `get(key)`, and `delete(key)`
   mailer: globals.mailer, // a mailer with a send function: `send({to: "email", subject: "subject", body: "body"})`
   logger: c.data.logger, // (optional) a logger with a log function: `log(message)`
   domainLevels: 2, // (optional) number of domain levels to use for cookies and rpID, default is full domain. Use 2 for root domain, eg: passkeys.com, Use 3 for a subdomain, eg: auth.passkeys.com, and so on. Use the same level for your cookies too (all cookie functions in this library will use this).
@@ -67,6 +67,12 @@ if (p[0] == 'email') {
   if (p[1] == 'check') {
     return await passkeys.check(c)
   }
+  if (p[1] == 'list') {
+    return await passkeys.list(c)
+  }
+  if (p[1] == 'delete' || p[1] == 'remove') {
+    return await passkeys.delete(c)
+  }
 }
 ```
 
@@ -78,24 +84,27 @@ Callbacks you can use to update your database:
 - emailVerified({email, userId}): Called after user clicks the verification link in their email and email is verified.
 - passkeyVerified({email, userId}): Called after user logs in with a passkey.
 
-You'll need 6 endpoints:
+You'll need 9 endpoints:
 
-- /email/start
-- /email/verify
-- /passkeys/new
-- /passkeys/create
-- /passkeys/start
-- /passkeys/verify
+- `/email/start`
+- `/email/verify`
+- `/passkeys/new`
+- `/passkeys/create`
+- `/passkeys/start`
+- `/passkeys/verify`
+- `/passkeys/check`
+- `/passkeys/list`
+- `/passkeys/delete` (alias: `/passkeys/remove`)
 
 See an example of adding these endpoints [here](functions/v2/auth/[[catchall]].js)
 
 ### Frontend
 
-There is a [pre-built component](/public/components/sign-in.js) you can just drop in and use or copy it to customize how you want.
+There are pre-built components ([`sign-in.js`](/public/components/sign-in.js) and [`passkey-manager.js`](/public/components/passkey-manager.js)) you can drop in and use or copy to customize how you want.
 
-#### Using the pre-built component
+#### Using the pre-built components
 
-You can use this to get started quick, then if you need to you can copy it and make changes.
+You can use these to get started quick, then if you need to you can copy them and make changes.
 
 On your sign in page, add:
 
@@ -104,12 +113,28 @@ On your sign in page, add:
   import 'passkeys/public/components/sign-in.js'
 </script>
 
-<sign-in baseURL="/auth"></sign-in>
+<sign-in baseURL="/auth" afterLoginHref="/dashboard"></sign-in>
 ```
 
-Attributes:
+`<sign-in>` attributes:
 
-- baseURL:
+- `baseURL`: Base path for your auth endpoints (e.g., `/auth` or `/v2/auth`).
+- `afterLoginHref`: Optional URL to navigate to after signing in or skipping passkey setup (defaults to `/dashboard`).
+- `user`: Optional JSON-encoded user object (with `id` or `email`) when server-rendering an authenticated session.
+
+On your dashboard or account settings page, add `<passkey-manager>` to let signed-in users view, label, add, and remove passkeys:
+
+```html
+<script type="module">
+  import 'passkeys/public/components/passkey-manager.js'
+</script>
+
+<passkey-manager baseURL="/auth"></passkey-manager>
+```
+
+`<passkey-manager>` attributes:
+
+- `baseURL`: Base path for your auth endpoints (e.g., `/auth` or `/v2/auth`).
 
 Using a CDN:
 

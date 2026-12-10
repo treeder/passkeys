@@ -407,6 +407,71 @@ async function runTests() {
     console.log('✔ Test 12 passed: setSession rotates cleanly and emailVerify logs delete errors')
   }
 
+  // --- Test 13: passkey-manager, sign-in label, dashboard auth gating, and README docs ---
+  {
+    const fs = await import('node:fs/promises')
+    const [managerSource, signInSource, readmeSource] = await Promise.all([
+      fs.readFile(new URL('../public/components/passkey-manager.js', import.meta.url), 'utf8'),
+      fs.readFile(new URL('../public/components/sign-in.js', import.meta.url), 'utf8'),
+      fs.readFile(new URL('../README.md', import.meta.url), 'utf8'),
+    ])
+
+    // passkey-manager.js checks
+    assert(managerSource.includes("customElements.define('passkey-manager', PasskeyManager)"))
+    assert(managerSource.includes('${this.baseURL}/passkeys/list'))
+    assert(managerSource.includes('${this.baseURL}/passkeys/create'))
+    assert(managerSource.includes('${this.baseURL}/passkeys/delete'))
+    assert(managerSource.includes('PublicKeyCredential'))
+    assert(managerSource.includes('body.name = customName'))
+    assert(managerSource.includes('Removing all passkeys keeps email sign-in active.'))
+
+    // sign-in.js optional name forwarding
+    assert(signInSource.includes('id="passkey-name"'))
+    assert(signInSource.includes('body.name = customName'))
+
+    // dashboard.js authenticated vs unauthenticated rendering
+    const { onRequest: dashboardOnRequest } = await import('../functions/dashboard.js')
+    let renderedHtml = ''
+    const mockRend = {
+      html: (opts) => {
+        renderedHtml = opts.main(opts)
+        return new Response(renderedHtml)
+      },
+    }
+    await dashboardOnRequest({ data: { rend: mockRend, user: null } })
+    assert(renderedHtml.includes('href="/signin"'), 'unauthenticated dashboard should link to /signin')
+    assert(!renderedHtml.includes('<passkey-manager'), 'unauthenticated dashboard should not render passkey-manager')
+
+    await dashboardOnRequest({
+      data: { rend: mockRend, user: { id: 'u1', email: 'alex@example.com' } },
+    })
+    assert(renderedHtml.includes('Hello alex@example.com!'), 'authenticated dashboard should greet user')
+    assert(
+      renderedHtml.includes('<passkey-manager baseURL="/v2/auth"></passkey-manager>'),
+      'authenticated dashboard should embed passkey-manager',
+    )
+
+    // README.md documentation completeness
+    for (const token of [
+      'delete(key)',
+      '/email/start',
+      '/email/verify',
+      '/passkeys/new',
+      '/passkeys/create',
+      '/passkeys/start',
+      '/passkeys/verify',
+      '/passkeys/check',
+      '/passkeys/list',
+      '/passkeys/delete',
+      'afterLoginHref',
+      '<passkey-manager',
+    ]) {
+      assert(readmeSource.includes(token), `README.md should document ${token}`)
+    }
+
+    console.log('✔ Test 13 passed: passkey-manager, sign-in label, dashboard gating, and README verified')
+  }
+
   console.log('\nAll multi-passkey unit tests passed successfully!')
 }
 

@@ -132,6 +132,18 @@ export class SignIn extends LitElement {
                 </div>
               `
         }
+        <div style="width: 100%;">
+          <md-text-field
+            color="filled"
+            label="Passkey name (optional)"
+            placeholder="Work laptop"
+            id="passkey-name"
+            @keyup=${(e) => {
+              if (e.key === 'Enter') {
+                this.createPasskey()
+              }
+            }}></md-text-field>
+        </div>
         <div>
           <md-button color="filled" @click=${this.createPasskey}>Create Passkey</md-button>
         </div>
@@ -315,12 +327,18 @@ export class SignIn extends LitElement {
     }
 
     try {
+      let nameField = this.renderRoot.getElementById('passkey-name')
+      let customName = nameField?.value ? nameField.value.trim() : ''
+      let body = {
+        credential: attResp,
+        userId: userId,
+      }
+      if (customName) {
+        body.name = customName
+      }
       let r = await api(`${this.baseURL}/passkeys/create`, {
         method: 'POST',
-        body: {
-          credential: attResp,
-          userId: userId,
-        },
+        body,
       })
       if (!r.verified) {
         this.error = { message: 'Not verified' }
