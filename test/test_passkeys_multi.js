@@ -407,6 +407,84 @@ async function runTests() {
     console.log('✔ Test 12 passed: setSession rotates cleanly and emailVerify logs delete errors')
   }
 
+  // --- Test 13: server utils and client cookies helpers compute identical cookie domains ---
+  {
+    const { cookieDomain: serverCookieDomain, sliceDomain: serverSliceDomain } = await import('../src/utils.js')
+    const { cookieDomain: clientCookieDomain, sliceDomain: clientSliceDomain } = await import('../public/js/cookies.js')
+
+    assert.strictEqual(
+      serverSliceDomain,
+      clientSliceDomain,
+      'src/utils.js should re-export sliceDomain from public/js/cookies.js',
+    )
+
+    const sliceCases = [
+      {
+        host: 'localhost',
+        expected: { 0: 'localhost', 1: 'localhost', 2: 'localhost', 3: 'localhost', 4: 'localhost' },
+      },
+      { host: '127.0.0.1', expected: { 0: '0.1', 1: '0.1', 2: '0.1', 3: '0.0.1', 4: '127.0.0.1' } },
+      {
+        host: 'example.com',
+        expected: { 0: 'example.com', 1: 'example.com', 2: 'example.com', 3: 'example.com', 4: 'example.com' },
+      },
+      {
+        host: 'auth.example.com',
+        expected: {
+          0: 'example.com',
+          1: 'example.com',
+          2: 'example.com',
+          3: 'auth.example.com',
+          4: 'auth.example.com',
+        },
+      },
+      {
+        host: 'a.b.c.example.com',
+        expected: {
+          0: 'example.com',
+          1: 'example.com',
+          2: 'example.com',
+          3: 'c.example.com',
+          4: 'b.c.example.com',
+        },
+      },
+    ]
+
+    for (const { host, expected } of sliceCases) {
+      for (const levels of [0, 1, 2, 3, 4]) {
+        assert.strictEqual(
+          clientSliceDomain(host, levels),
+          expected[levels],
+          `public/js/cookies.js sliceDomain(${host}, ${levels}) mismatch`,
+        )
+        assert.strictEqual(
+          serverSliceDomain(host, levels),
+          expected[levels],
+          `src/utils.js sliceDomain(${host}, ${levels}) mismatch`,
+        )
+      }
+
+      for (const domainLevels of [undefined, 0, 1, 2, 3, 4]) {
+        const expectedCookieDomain = domainLevels ? expected[domainLevels] : host
+        const ctx = {
+          request: new Request(`https://${host}/passkeys/start`, {
+            headers: { 'x-forwarded-host': `${host}:8788` },
+          }),
+        }
+        const clientResult = clientCookieDomain(host, domainLevels)
+        const serverResult = serverCookieDomain(ctx, domainLevels)
+        assert.strictEqual(clientResult, expectedCookieDomain, `client cookieDomain(${host}, ${domainLevels}) mismatch`)
+        assert.strictEqual(
+          serverResult,
+          clientResult,
+          `server and client cookieDomain(${host}, ${domainLevels}) should match`,
+        )
+      }
+    }
+
+    console.log('✔ Test 13 passed: server utils and client cookies helpers compute identical cookie domains')
+  }
+
   console.log('\nAll multi-passkey unit tests passed successfully!')
 }
 
