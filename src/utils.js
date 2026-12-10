@@ -54,15 +54,41 @@ export function sliceDomain(domain, levels) {
   return parts.slice(-levels).join('.')
 }
 
+export function isSecureRequest(c) {
+  const req = c?.request
+  if (!req) return true
+  const forwardedProto = req.headers?.get?.('x-forwarded-proto')
+  if (forwardedProto) {
+    return forwardedProto.split(',')[0].trim().toLowerCase() === 'https'
+  }
+  try {
+    return new URL(req.url).protocol === 'https:'
+  } catch {
+    return hostURL(c).startsWith('https://')
+  }
+}
+
 export function deleteCookies(c, options = {}) {
-  let cookies = []
-  cookies.push(
-    serialize('session', '', {
-      path: '/',
-      maxAge: 0,
-      secure: true,
-      domain: cookieDomain(c, options.domainLevels),
-    }),
-  )
+  const secure = isSecureRequest(c)
+  const host = hostname(c)
+  const scopedDomain = cookieDomain(c, options.domainLevels)
+  const baseOptions = {
+    path: '/',
+    maxAge: 0,
+    expires: new Date(0),
+    secure,
+  }
+  const cookies = [serialize('session', '', baseOptions)]
+  const domains = new Set()
+  if (scopedDomain) domains.add(scopedDomain)
+  if (host) domains.add(host)
+  for (const domain of domains) {
+    cookies.push(
+      serialize('session', '', {
+        ...baseOptions,
+        domain,
+      }),
+    )
+  }
   return cookies
 }
