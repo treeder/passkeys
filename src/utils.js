@@ -55,13 +55,24 @@ export function sliceDomain(domain, levels) {
 }
 
 export function deleteCookies(c, options = {}) {
+  let domain = cookieDomain(c, options.domainLevels)
   let cookies = []
   cookies.push(
     serialize('session', '', {
       path: '/',
       maxAge: 0,
       secure: true,
-      domain: cookieDomain(c, options.domainLevels),
+      domain,
+    }),
+  )
+  cookies.push(
+    serialize('passkey_challenge', '', {
+      path: '/',
+      maxAge: 0,
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      domain,
     }),
   )
   return cookies

@@ -5,15 +5,20 @@ import assert from 'node:assert'
 class MockKV {
   constructor() {
     this.store = new Map()
+    this.ttls = new Map()
   }
   async get(key) {
     return this.store.get(key) || null
   }
-  async put(key, value) {
+  async put(key, value, options = {}) {
     this.store.set(key, value)
+    if (options && options.expirationTtl !== undefined) {
+      this.ttls.set(key, options.expirationTtl)
+    }
   }
   async delete(key) {
     this.store.delete(key)
+    this.ttls.delete(key)
   }
 }
 
@@ -196,22 +201,33 @@ async function runSecurityTests() {
     const unauthCreate = await passkeys.create(makeReq('/auth/passkeys/create', { body: { userId: 'victim' } }))
     assert.strictEqual(unauthCreate.status, 401)
 
-    // Challenge-only session from start() must also fail on new() and create()
+    // Challenge cookie from start() must not issue a session cookie and must fail on new() and create()
     const startRes = await passkeys.start(makeReq('/auth/passkeys/start', { body: {} }))
     assert.strictEqual(startRes.status, 200)
-    const startSetCookie = startRes.headers.get('Set-Cookie')
-    assert(startSetCookie.includes('SameSite=Lax'), 'session cookie should set SameSite=Lax')
-    const challengeSid = startSetCookie.match(/session=([^;]+)/)[1]
+    const startSetCookies = startRes.headers.getSetCookie()
+    assert.strictEqual(startSetCookies.length, 1)
+    const startSetCookie = startSetCookies[0]
+    assert(startSetCookie.startsWith('passkey_challenge='), 'start() should set passkey_challenge cookie')
+    assert(!startSetCookie.includes('session='), 'start() should not set a session cookie')
+    assert(startSetCookie.includes('HttpOnly'), 'passkey_challenge cookie should set HttpOnly')
+    assert(startSetCookie.includes('Secure'), 'passkey_challenge cookie should set Secure')
+    assert(startSetCookie.includes('SameSite=Lax'), 'passkey_challenge cookie should set SameSite=Lax')
+    assert(startSetCookie.includes('Max-Age=300'), 'passkey_challenge cookie should set Max-Age=300')
+    const challengeId = startSetCookie.match(/passkey_challenge=([^;]+)/)[1]
+    assert(await kv.get(`auth-challenge-${challengeId}`), 'auth-challenge record should exist in KV')
+    assert.strictEqual(kv.ttls.get(`auth-challenge-${challengeId}`), 300, 'auth-challenge TTL should be 300s')
 
-    const chalNew = await passkeys.new(makeReq('/auth/passkeys/new', { cookie: `session=${challengeSid}`, body: {} }))
+    const chalNew = await passkeys.new(
+      makeReq('/auth/passkeys/new', { cookie: `passkey_challenge=${challengeId}`, body: {} }),
+    )
     assert.strictEqual(chalNew.status, 401)
 
     const chalCreate = await passkeys.create(
-      makeReq('/auth/passkeys/create', { cookie: `session=${challengeSid}`, body: { userId: 'victim' } }),
+      makeReq('/auth/passkeys/create', { cookie: `passkey_challenge=${challengeId}`, body: { userId: 'victim' } }),
     )
     assert.strictEqual(chalCreate.status, 401)
 
-    console.log('✔ Security Test 1 passed: unauthenticated and challenge-only sessions rejected with 401')
+    console.log('✔ Security Test 1 passed: unauthenticated and challenge-only requests rejected with 401')
   }
 
   // Seed authenticated sessions for Alice and Bob
@@ -359,32 +375,34 @@ async function runSecurityTests() {
     console.log('✔ Security Test 3 passed: create() rejects duplicate credential ID with 409')
   }
 
-  // 4. Spoofed userHandle on verify() fails with 401; legitimate verify() succeeds and rotates session
+  // 4. Spoofed userHandle on verify() fails with 401; legitimate verify() consumes challenge, clears cookie, and rotates session
   {
     const startRes = await passkeys.start(makeReq('/auth/passkeys/start', { body: {} }))
-    const startSid = startRes.headers.get('Set-Cookie').match(/session=([^;]+)/)[1]
+    const startSetCookie = startRes.headers.get('Set-Cookie')
+    assert(startSetCookie.startsWith('passkey_challenge='))
+    assert(!startSetCookie.includes('session='))
+    const challengeId = startSetCookie.match(/passkey_challenge=([^;]+)/)[1]
     const startOpts = await startRes.json()
 
     // Malformed JSON returns 400
     const badJsonVerify = await passkeys.verify(
-      makeReq('/auth/passkeys/verify', { cookie: `session=${startSid}`, rawBody: '{bad' }),
+      makeReq('/auth/passkeys/verify', { cookie: `passkey_challenge=${challengeId}`, rawBody: '{bad' }),
     )
     assert.strictEqual(badJsonVerify.status, 400)
 
     // Spoofed userHandle (Alice's credential claiming user-bob) fails with 401
     const spoofRes = await passkeys.verify(
       makeReq('/auth/passkeys/verify', {
-        cookie: `session=${startSid}`,
+        cookie: `passkey_challenge=${challengeId}`,
         body: {
           credential: await aliceAuth.buildAuthenticationCredential(startOpts.challenge, 'user-bob', 3, startOpts.rpId),
         },
       }),
     )
     assert.strictEqual(spoofRes.status, 401)
-    const sessionAfterSpoof = JSON.parse(await kv.get(`session-${startSid}`))
-    assert.strictEqual(sessionAfterSpoof.userId, undefined)
+    assert.strictEqual(spoofRes.headers.get('Set-Cookie'), null, 'failed verify() must not set cookies')
 
-    // Negative verify() cases: missing challenge, omitted/invalid userHandle, unknown credential.id
+    // Negative verify() cases: missing challenge, expired challenge, omitted/invalid userHandle, unknown credential.id
     const noChallengeVerify = await passkeys.verify(
       makeReq('/auth/passkeys/verify', {
         body: {
@@ -400,9 +418,28 @@ async function runSecurityTests() {
     assert.strictEqual(noChallengeVerify.status, 401)
     assert.strictEqual((await noChallengeVerify.json()).error.message, 'Authentication challenge expired or missing')
 
+    const expiredChallengeVerify = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: 'passkey_challenge=expired-or-unknown-id',
+        body: {
+          credential: await aliceAuth.buildAuthenticationCredential(
+            startOpts.challenge,
+            'user-alice',
+            3,
+            startOpts.rpId,
+          ),
+        },
+      }),
+    )
+    assert.strictEqual(expiredChallengeVerify.status, 401)
+    assert.strictEqual(
+      (await expiredChallengeVerify.json()).error.message,
+      'Authentication challenge expired or missing',
+    )
+
     const noUserHandleVerify = await passkeys.verify(
       makeReq('/auth/passkeys/verify', {
-        cookie: `session=${startSid}`,
+        cookie: `passkey_challenge=${challengeId}`,
         body: { credential: { id: aliceAuth.credentialId, response: {} } },
       }),
     )
@@ -410,7 +447,7 @@ async function runSecurityTests() {
 
     const badB64Verify = await passkeys.verify(
       makeReq('/auth/passkeys/verify', {
-        cookie: `session=${startSid}`,
+        cookie: `passkey_challenge=${challengeId}`,
         body: { credential: { id: aliceAuth.credentialId, response: { userHandle: 'not valid base64url!!!' } } },
       }),
     )
@@ -418,7 +455,7 @@ async function runSecurityTests() {
 
     const unknownCredVerify = await passkeys.verify(
       makeReq('/auth/passkeys/verify', {
-        cookie: `session=${startSid}`,
+        cookie: `passkey_challenge=${challengeId}`,
         body: {
           credential: {
             id: 'unknown-cred-id',
@@ -429,7 +466,9 @@ async function runSecurityTests() {
     )
     assert.strictEqual(unknownCredVerify.status, 401)
 
-    // Legitimate verify() for user-alice succeeds and rotates session
+    // Legitimate verify() for user-alice succeeds, deletes challenge, clears passkey_challenge, and rotates existing session
+    const priorSessionId = 'prior-sess-before-passkey'
+    await kv.put(`session-${priorSessionId}`, JSON.stringify({ id: priorSessionId, userId: 'old-user' }))
     const legitCredential = await aliceAuth.buildAuthenticationCredential(
       startOpts.challenge,
       'user-alice',
@@ -438,25 +477,38 @@ async function runSecurityTests() {
     )
     const legitRes = await passkeys.verify(
       makeReq('/auth/passkeys/verify', {
-        cookie: `session=${startSid}`,
+        cookie: `session=${priorSessionId}; passkey_challenge=${challengeId}`,
         body: { credential: legitCredential },
       }),
     )
     assert.strictEqual(legitRes.status, 200)
     assert.deepStrictEqual(await legitRes.json(), { verified: true })
-    const setCookie = legitRes.headers.get('Set-Cookie')
-    assert(setCookie.includes('SameSite=Lax'))
-    const newSid = setCookie.match(/session=([^;]+)/)[1]
-    assert.notStrictEqual(newSid, startSid)
-    assert.strictEqual(await kv.get(`session-${startSid}`), null)
+    const setCookies = legitRes.headers.getSetCookie()
+    const sessionCookie = setCookies.find((c) => c.startsWith('session='))
+    const clearedChallengeCookie = setCookies.find((c) => c.startsWith('passkey_challenge='))
+    assert(sessionCookie && sessionCookie.includes('SameSite=Lax'), 'verify() should set rotated session cookie')
+    assert(
+      clearedChallengeCookie &&
+        clearedChallengeCookie.includes('Max-Age=0') &&
+        clearedChallengeCookie.includes('HttpOnly'),
+      'verify() should clear passkey_challenge cookie with Max-Age=0',
+    )
+    const newSid = sessionCookie.match(/session=([^;]+)/)[1]
+    assert.notStrictEqual(newSid, priorSessionId)
+    assert.strictEqual(await kv.get(`session-${priorSessionId}`), null, 'prior session should be deleted on rotation')
+    assert.strictEqual(
+      await kv.get(`auth-challenge-${challengeId}`),
+      null,
+      'auth challenge should be deleted after use',
+    )
     const signedInSession = JSON.parse(await kv.get(`session-${newSid}`))
     assert.strictEqual(signedInSession.userId, 'user-alice')
     assert.strictEqual(signedInSession.email, 'alice@test.io')
 
-    // Replaying the same verified assertion after session rotation must fail with 401
+    // Replaying the same verified assertion after challenge deletion must fail with 401
     const replayOldCookie = await passkeys.verify(
       makeReq('/auth/passkeys/verify', {
-        cookie: `session=${startSid}`,
+        cookie: `passkey_challenge=${challengeId}`,
         body: { credential: legitCredential },
       }),
     )
@@ -469,7 +521,9 @@ async function runSecurityTests() {
     )
     assert.strictEqual(replayNewCookie.status, 401)
 
-    console.log('✔ Security Test 4 passed: verify() enforces credential ownership and rotates session')
+    console.log(
+      '✔ Security Test 4 passed: verify() enforces credential ownership, consumes challenge, and rotates session',
+    )
   }
 
   // 5. Middleware-populated c.data.user without session cookie works for new() and create()
