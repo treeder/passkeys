@@ -426,7 +426,87 @@ async function runTests() {
     console.log('✔ Test 12 passed: setSession rotates cleanly and emailVerify logs delete errors')
   }
 
-  // --- Test 13: auth middleware guards empty sessions and ignores expired passkey_challenge cookies ---
+  // --- Test 13: server utils and client cookies helpers compute identical cookie domains ---
+  {
+    const { cookieDomain: serverCookieDomain, sliceDomain: serverSliceDomain } = await import('../src/utils.js')
+    const { cookieDomain: clientCookieDomain, sliceDomain: clientSliceDomain } = await import('../public/js/cookies.js')
+
+    assert.strictEqual(
+      serverSliceDomain,
+      clientSliceDomain,
+      'src/utils.js should re-export sliceDomain from public/js/cookies.js',
+    )
+
+    const sliceCases = [
+      {
+        host: 'localhost',
+        expected: { 0: 'localhost', 1: 'localhost', 2: 'localhost', 3: 'localhost', 4: 'localhost' },
+      },
+      // Note: '0.1' / '0.0.1' reflect current naive dot-splitting in public/js/cookies.js
+      // rather than an intended IPv4 contract; asserted here only to verify server/client parity.
+      { host: '127.0.0.1', expected: { 0: '0.1', 1: '0.1', 2: '0.1', 3: '0.0.1', 4: '127.0.0.1' } },
+      {
+        host: 'example.com',
+        expected: { 0: 'example.com', 1: 'example.com', 2: 'example.com', 3: 'example.com', 4: 'example.com' },
+      },
+      {
+        host: 'auth.example.com',
+        expected: {
+          0: 'example.com',
+          1: 'example.com',
+          2: 'example.com',
+          3: 'auth.example.com',
+          4: 'auth.example.com',
+        },
+      },
+      {
+        host: 'a.b.c.example.com',
+        expected: {
+          0: 'example.com',
+          1: 'example.com',
+          2: 'example.com',
+          3: 'c.example.com',
+          4: 'b.c.example.com',
+        },
+      },
+    ]
+
+    for (const { host, expected } of sliceCases) {
+      for (const levels of [0, 1, 2, 3, 4]) {
+        assert.strictEqual(
+          clientSliceDomain(host, levels),
+          expected[levels],
+          `public/js/cookies.js sliceDomain(${host}, ${levels}) mismatch`,
+        )
+        assert.strictEqual(
+          serverSliceDomain(host, levels),
+          expected[levels],
+          `src/utils.js sliceDomain(${host}, ${levels}) mismatch`,
+        )
+      }
+
+      for (const domainLevels of [undefined, 0, 1, 2, 3, 4]) {
+        const expectedCookieDomain = domainLevels ? expected[domainLevels] : host
+        const ctx = {
+          request: new Request(`https://${host}/passkeys/start`, {
+            headers: { 'x-forwarded-host': `${host}:8788` },
+          }),
+        }
+        const clientResult = clientCookieDomain(host, domainLevels)
+        const serverResult = serverCookieDomain(ctx, domainLevels)
+        assert.strictEqual(clientResult, expectedCookieDomain, `client cookieDomain(${host}, ${domainLevels}) mismatch`)
+        assert.strictEqual(
+          serverResult,
+          clientResult,
+          `server and client cookieDomain(${host}, ${domainLevels}) should match`,
+        )
+      }
+    }
+
+    console.log('✔ Test 13 passed: server utils and client cookies helpers compute identical cookie domains')
+  }
+
+  // --- Test 14: auth middleware guards empty sessions and ignores expired passkey_challenge cookies ---
   {
     const { auth } = await import('../src/auth.js')
     const kv = new MockKV()
@@ -478,10 +558,10 @@ async function runTests() {
     assert.strictEqual(authCtx.data.userId, 'u-1')
     assert.deepStrictEqual(authCtx.data.user, { id: 'u-1', email: 'u1@example.com' })
 
-    console.log('✔ Test 13 passed: auth middleware guards empty sessions and ignores passkey_challenge cookies')
+    console.log('✔ Test 14 passed: auth middleware guards empty sessions and ignores passkey_challenge cookies')
   }
 
-  // --- Test 14: SSR templates omit user="{}" for anonymous/empty users and deleteCookies clears passkey_challenge ---
+  // --- Test 15: SSR templates omit user="{}" for anonymous/empty users and deleteCookies clears passkey_challenge ---
   {
     const { header, layout } = await import('../functions/layout.js')
     const { onRequest: signinOnRequest } = await import('../functions/signin.js')
@@ -566,7 +646,7 @@ async function runTests() {
       'sign-in-button.js should not let empty this.user shadow state.get("user")',
     )
 
-    console.log('✔ Test 14 passed: SSR guards, deleteCookies, and client component regressions verified')
+    console.log('✔ Test 15 passed: SSR guards, deleteCookies, and client component regressions verified')
   }
 
   console.log('\nAll multi-passkey unit tests passed successfully!')
