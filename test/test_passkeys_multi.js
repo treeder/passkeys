@@ -423,6 +423,8 @@ async function runTests() {
         host: 'localhost',
         expected: { 0: 'localhost', 1: 'localhost', 2: 'localhost', 3: 'localhost', 4: 'localhost' },
       },
+      // Note: '0.1' / '0.0.1' reflect current naive dot-splitting in public/js/cookies.js
+      // rather than an intended IPv4 contract; asserted here only to verify server/client parity.
       { host: '127.0.0.1', expected: { 0: '0.1', 1: '0.1', 2: '0.1', 3: '0.0.1', 4: '127.0.0.1' } },
       {
         host: 'example.com',
