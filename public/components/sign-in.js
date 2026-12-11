@@ -23,6 +23,7 @@ export class SignIn extends LitElement {
     user: { type: Object },
 
     capable: { type: Boolean },
+    conditionalMediationAvailable: { type: Boolean },
     hasPasskey: { type: Boolean },
     error: { type: Object },
     success: { type: String },
@@ -36,6 +37,7 @@ export class SignIn extends LitElement {
     this.user = null
 
     this.capable = false
+    this.conditionalMediationAvailable = false
     this.hasPasskey = false
     this.error = null
     this.success = null
@@ -62,27 +64,44 @@ export class SignIn extends LitElement {
 
   async checkCapabilities() {
     if (window.PublicKeyCredential) {
-      this.capable = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+      if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
+        try {
+          this.capable = Boolean(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())
+        } catch (e) {
+          this.capable = false
+        }
+      }
+      if (typeof PublicKeyCredential.isConditionalMediationAvailable === 'function') {
+        try {
+          this.conditionalMediationAvailable = Boolean(await PublicKeyCredential.isConditionalMediationAvailable())
+        } catch (e) {
+          this.conditionalMediationAvailable = false
+        }
+      }
     }
-    if (!this.capable) return
 
     if (!this.isLoggedIn()) {
-      this.signin2(true) // to start conditional UI
-    } else {
-      // see if we have a passkey
-      try {
-        let r = await api(`${this.baseURL}/passkeys/check`, {
-          method: 'POST',
-          body: {},
-        })
-        if (r.numPasskeys > 0) {
-          // this.success = { message: "You already have a pass key!" }
-          this.hasPasskey = true
-        }
-      } catch (e) {
-        console.error(e)
-        // this.error = e
+      if (this.conditionalMediationAvailable) {
+        this.signin2(true) // to start conditional UI
       }
+      return
+    }
+
+    if (!this.capable) return
+
+    // see if we have a passkey
+    try {
+      let r = await api(`${this.baseURL}/passkeys/check`, {
+        method: 'POST',
+        body: {},
+      })
+      if (r.numPasskeys > 0) {
+        // this.success = { message: "You already have a pass key!" }
+        this.hasPasskey = true
+      }
+    } catch (e) {
+      console.error(e)
+      // this.error = e
     }
   }
 
@@ -158,7 +177,7 @@ export class SignIn extends LitElement {
           id="email"
           @keyup=${this.keyUpHandler}
           required
-          autocomplete="${this.capable ? 'webauthn' : 'email'}"></md-text-field>
+          autocomplete="${this.conditionalMediationAvailable ? 'email webauthn' : 'email'}"></md-text-field>
         <md-button color="filled" @click=${this.emailStart}>Continue</md-button>
         ${
           this.capable
@@ -249,21 +268,11 @@ export class SignIn extends LitElement {
       })
 
       // Pass the options to the authenticator and wait for a response
-      let cred
-      try {
-        cred = await startAuthentication({
-          optionsJSON: challenge,
-          useBrowserAutofill: conditionalUI,
-          verifyBrowserAutofillInput: false,
-        })
-      } catch (e) {
-        if (conditionalUI) {
-          if (e.name == 'AbortError') {
-            return
-          }
-        }
-        throw e
-      }
+      const cred = await startAuthentication({
+        optionsJSON: challenge,
+        useBrowserAutofill: conditionalUI,
+        verifyBrowserAutofillInput: false,
+      })
 
       let r = await api(`${this.baseURL}/passkeys/verify`, {
         method: 'POST',
@@ -278,10 +287,11 @@ export class SignIn extends LitElement {
       this.success = { message: 'You signed in with a passkey!' }
       window.location.href = this.afterLoginHref || '/'
     } catch (e) {
-      console.error(e)
-      if (!(e.message && (e.message.includes('autofill') || e.message.includes('autocomplete')))) {
-        this.error = e
+      if (conditionalUI && e?.name === 'AbortError') {
+        return
       }
+      console.error(e)
+      this.error = e
       return
     }
   }

@@ -4,15 +4,20 @@ import assert from 'node:assert'
 class MockKV {
   constructor() {
     this.store = new Map()
+    this.ttls = new Map()
   }
   async get(key) {
     return this.store.get(key) || null
   }
-  async put(key, value) {
+  async put(key, value, options = {}) {
     this.store.set(key, value)
+    if (options && options.expirationTtl !== undefined) {
+      this.ttls.set(key, options.expirationTtl)
+    }
   }
   async delete(key) {
     this.store.delete(key)
+    this.ttls.delete(key)
   }
 }
 
@@ -254,7 +259,7 @@ async function runTests() {
     console.log('✔ Test 9 passed: getSession reads fresh session data from KV without stale cache')
   }
 
-  // --- Test 10: emailVerify rotates session ID away from pre-auth challenge session and consumes token ---
+  // --- Test 10: anonymous start() isolates challenge cookie and emailVerify mints clean rotated session ---
   {
     const kv = new MockKV()
     const passkeys = new Passkeys({
@@ -268,15 +273,31 @@ async function runTests() {
       request: new Request('http://localhost:8787/auth/passkeys/start', { method: 'POST' }),
       data: {},
     })
-    const startCookie = startPasskeyRes.headers.get('Set-Cookie')
-    const oldSessionId = startCookie.match(/session=([^;]+)/)[1]
-    assert(await kv.get(`session-${oldSessionId}`), 'pre-auth session should exist in KV')
+    assert.strictEqual(startPasskeyRes.status, 200)
+    const startSetCookies = startPasskeyRes.headers.getSetCookie()
+    assert.strictEqual(startSetCookies.length, 1, 'start() should emit only one Set-Cookie header')
+    const startCookie = startSetCookies[0]
+    assert(startCookie.startsWith('passkey_challenge='), 'start() should set passkey_challenge cookie')
+    assert(!startCookie.includes('session='), 'start() must not set a session cookie')
+    assert(startCookie.includes('HttpOnly'), 'passkey_challenge cookie should be HttpOnly')
+    assert(startCookie.includes('Secure'), 'passkey_challenge cookie should be Secure')
+    assert(startCookie.includes('SameSite=Lax'), 'passkey_challenge cookie should set SameSite=Lax')
+    assert(startCookie.includes('Max-Age=300'), 'passkey_challenge cookie should set Max-Age=300')
 
-    // Start email sign-in
+    const challengeId = startCookie.match(/passkey_challenge=([^;]+)/)[1]
+    assert(await kv.get(`auth-challenge-${challengeId}`), 'auth-challenge record should exist in KV')
+    assert.strictEqual(kv.ttls.get(`auth-challenge-${challengeId}`), 300, 'auth-challenge TTL should be 300s')
+    assert.strictEqual(
+      [...kv.store.keys()].filter((k) => k.startsWith('session-')).length,
+      0,
+      'anonymous start() must write zero session-<id> KV entries',
+    )
+
+    // Start email sign-in with only passkey_challenge cookie present
     const emailStartRes = await passkeys.emailStart({
       request: new Request('http://localhost:8787/auth/email/start', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', cookie: `session=${oldSessionId}` },
+        headers: { 'Content-Type': 'application/json', cookie: `passkey_challenge=${challengeId}` },
         body: JSON.stringify({ email: 'rotate@example.com', afterLoginHref: '/home' }),
       }),
       data: {},
@@ -284,10 +305,10 @@ async function runTests() {
     const { link } = await emailStartRes.json()
     const token = new URL(link).searchParams.get('token')
 
-    // Verify email with pre-auth cookie present
+    // Verify email with passkey_challenge cookie present
     const verifyRes = await passkeys.emailVerify({
       request: new Request(`http://localhost:8787/auth/email/verify?token=${token}`, {
-        headers: { cookie: `session=${oldSessionId}` },
+        headers: { cookie: `passkey_challenge=${challengeId}` },
       }),
       data: {},
     })
@@ -297,8 +318,6 @@ async function runTests() {
 
     const newCookie = verifyRes.headers.get('Set-Cookie')
     const newSessionId = newCookie.match(/session=([^;]+)/)[1]
-    assert.notStrictEqual(newSessionId, oldSessionId, 'session ID must be rotated on login')
-    assert.strictEqual(await kv.get(`session-${oldSessionId}`), null, 'old pre-auth session should be deleted')
     assert.strictEqual(await kv.get(`email-token-${token}`), null, 'email token should be deleted after use')
 
     const newSession = JSON.parse(await kv.get(`session-${newSessionId}`))
@@ -312,7 +331,7 @@ async function runTests() {
       'consumed challenge should not persist into authenticated session',
     )
 
-    console.log('✔ Test 10 passed: emailVerify rotates session ID, deletes old session/token, and sets no-store')
+    console.log('✔ Test 10 passed: start() isolates passkey_challenge cookie and emailVerify mints clean session')
   }
 
   // --- Test 11: sign-in component redirects passkey login to afterLoginHref and forwards afterLoginHref in emailStart ---
@@ -485,6 +504,149 @@ async function runTests() {
     }
 
     console.log('✔ Test 13 passed: server utils and client cookies helpers compute identical cookie domains')
+  }
+
+  // --- Test 14: auth middleware guards empty sessions and ignores expired passkey_challenge cookies ---
+  {
+    const { auth } = await import('../src/auth.js')
+    const kv = new MockKV()
+
+    // Anonymous visitor with only an expired passkey_challenge cookie does not get 401 and has no c.data.user
+    const anonCtx = {
+      request: new Request('http://localhost:8787/', {
+        headers: { cookie: 'passkey_challenge=expired-challenge-id' },
+      }),
+      data: { kv },
+    }
+    await auth(anonCtx)
+    assert.strictEqual(anonCtx.data.user, undefined)
+    assert.strictEqual(anonCtx.data.userId, undefined)
+
+    // Legacy challenge-only session without userId leaves c.data.user and c.data.userId undefined
+    await kv.put('session-empty-user', JSON.stringify({ id: 'empty-user', challenge: 'abc' }))
+    const emptyUserCtx = {
+      request: new Request('http://localhost:8787/', {
+        headers: { cookie: 'session=empty-user' },
+      }),
+      data: { kv },
+    }
+    await auth(emptyUserCtx)
+    assert.strictEqual(emptyUserCtx.data.user, undefined)
+    assert.strictEqual(emptyUserCtx.data.userId, undefined)
+
+    // Empty string userId also leaves c.data.user undefined
+    await kv.put('session-blank-user', JSON.stringify({ id: 'blank-user', userId: '   ' }))
+    const blankUserCtx = {
+      request: new Request('http://localhost:8787/', {
+        headers: { cookie: 'session=blank-user' },
+      }),
+      data: { kv },
+    }
+    await auth(blankUserCtx)
+    assert.strictEqual(blankUserCtx.data.user, undefined)
+    assert.strictEqual(blankUserCtx.data.userId, undefined)
+
+    // Authenticated session populates c.data.userId and c.data.user
+    await kv.put('session-valid-user', JSON.stringify({ id: 'valid-user', userId: 'u-1', email: 'u1@example.com' }))
+    const authCtx = {
+      request: new Request('http://localhost:8787/', {
+        headers: { cookie: 'session=valid-user' },
+      }),
+      data: { kv },
+    }
+    await auth(authCtx)
+    assert.strictEqual(authCtx.data.userId, 'u-1')
+    assert.deepStrictEqual(authCtx.data.user, { id: 'u-1', email: 'u1@example.com' })
+
+    console.log('✔ Test 14 passed: auth middleware guards empty sessions and ignores passkey_challenge cookies')
+  }
+
+  // --- Test 15: SSR templates omit user="{}" for anonymous/empty users and deleteCookies clears passkey_challenge ---
+  {
+    const { header, layout } = await import('../functions/layout.js')
+    const { onRequest: signinOnRequest } = await import('../functions/signin.js')
+    const { deleteCookies } = await import('../src/utils.js')
+    const { Rend } = await import('rend')
+
+    // layout.js header() with undefined or empty user omits user attribute
+    const anonHeader = header({ user: undefined })
+    assert(anonHeader.includes('<sign-in-button></sign-in-button>'), 'anonymous header should omit user attribute')
+    assert(!anonHeader.includes('user="{}"'), 'anonymous header must not emit user="{}"')
+
+    const emptyUserHeader = header({ user: {} })
+    assert(
+      emptyUserHeader.includes('<sign-in-button></sign-in-button>'),
+      'empty user header should omit user attribute',
+    )
+    assert(!emptyUserHeader.includes('user="{}"'), 'empty user header must not emit user="{}"')
+
+    const authHeader = header({ user: { id: 'u-1', email: 'u1@example.com' } })
+    assert(authHeader.includes('<sign-in-button user="'), 'authenticated header should serialize user attribute')
+
+    // signin.js SSR output with undefined or empty user omits user attribute
+    const rend = new Rend({ layout })
+    const anonSigninRes = await signinOnRequest({ data: { rend, user: undefined } })
+    const anonSigninHtml = await anonSigninRes.text()
+    assert(anonSigninHtml.includes('<sign-in baseURL="/v2/auth"></sign-in>'), 'anonymous signin should omit user attr')
+    assert(!anonSigninHtml.includes('user="{}"'), 'anonymous signin must not emit user="{}"')
+
+    const emptySigninRes = await signinOnRequest({ data: { rend, user: {} } })
+    const emptySigninHtml = await emptySigninRes.text()
+    assert(
+      emptySigninHtml.includes('<sign-in baseURL="/v2/auth"></sign-in>'),
+      'empty user signin should omit user attr',
+    )
+    assert(!emptySigninHtml.includes('user="{}"'), 'empty user signin must not emit user="{}"')
+
+    const authSigninRes = await signinOnRequest({ data: { rend, user: { id: 'u-1', email: 'u1@example.com' } } })
+    const authSigninHtml = await authSigninRes.text()
+    assert(authSigninHtml.includes('user="{&quot;id&quot;:&quot;u-1&quot;'), 'authenticated signin should include user')
+
+    // deleteCookies() clears both session and passkey_challenge
+    const cleared = deleteCookies({ request: new Request('http://localhost:8787/signout') })
+    assert(
+      cleared.some((c) => c.startsWith('session=;') && c.includes('Max-Age=0')),
+      'deleteCookies should expire session cookie',
+    )
+    assert(
+      cleared.some(
+        (c) =>
+          c.startsWith('passkey_challenge=;') &&
+          c.includes('Max-Age=0') &&
+          c.includes('HttpOnly') &&
+          c.includes('Secure') &&
+          c.includes('SameSite=Lax'),
+      ),
+      'deleteCookies should expire passkey_challenge cookie',
+    )
+
+    // Client component checks for conditional mediation, autocomplete, error handling, and sign-in-button fallback
+    const fs = await import('node:fs/promises')
+    const signInSource = await fs.readFile(new URL('../public/components/sign-in.js', import.meta.url), 'utf8')
+    assert(
+      signInSource.includes('PublicKeyCredential.isConditionalMediationAvailable'),
+      'sign-in.js should check isConditionalMediationAvailable()',
+    )
+    assert(
+      signInSource.includes("autocomplete=\"${this.conditionalMediationAvailable ? 'email webauthn' : 'email'}\""),
+      'sign-in.js should set autocomplete to email webauthn when conditional mediation is available and email otherwise',
+    )
+    assert(
+      !signInSource.includes("e.message.includes('autofill')") &&
+        !signInSource.includes("e.message.includes('autocomplete')"),
+      'sign-in.js should not broadly suppress autofill/autocomplete errors',
+    )
+
+    const signInButtonSource = await fs.readFile(
+      new URL('../public/components/sign-in-button.js', import.meta.url),
+      'utf8',
+    )
+    assert(
+      signInButtonSource.includes("u && (u.id || u.email) ? u : state.get('user')"),
+      'sign-in-button.js should not let empty this.user shadow state.get("user")',
+    )
+
+    console.log('✔ Test 15 passed: SSR guards, deleteCookies, and client component regressions verified')
   }
 
   console.log('\nAll multi-passkey unit tests passed successfully!')
