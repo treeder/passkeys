@@ -1,6 +1,6 @@
-import { parse, serialize } from 'cookie-es'
+import { parse } from 'cookie-es'
 import { nanoid } from 'nanoid'
-import { cookieDomain, hostname, hostURL } from './utils.js'
+import { PASSKEY_CHALLENGE_COOKIE, cookieDomain, hostname, hostURL, serializePasskeyChallengeCookie } from './utils.js'
 import { getSession, setSession } from './sessions.js'
 import {
   generateAuthenticationOptions,
@@ -12,7 +12,6 @@ import { isoBase64URL, isoUint8Array } from '@simplewebauthn/server/helpers'
 import { ConsoleLogger } from 'console-logger'
 import { APIError } from 'api'
 
-const PASSKEY_CHALLENGE_COOKIE = 'passkey_challenge'
 const PASSKEY_CHALLENGE_PREFIX = 'auth-challenge-'
 const PASSKEY_CHALLENGE_TTL = 300
 
@@ -406,16 +405,12 @@ export class Passkeys {
       { expirationTtl: PASSKEY_CHALLENGE_TTL },
     )
 
-    const challengeCookie = serialize(PASSKEY_CHALLENGE_COOKIE, challengeId, {
-      path: '/',
-      httpOnly: true,
-      secure: true,
-      sameSite: 'lax',
+    const challengeCookie = serializePasskeyChallengeCookie(challengeId, {
       domain: cookieDomain(this.c2(c), this.opts.domainLevels),
       maxAge: PASSKEY_CHALLENGE_TTL,
     })
 
-    let response = Response.json(options)
+    let response = Response.json(options, { headers: { 'Cache-Control': 'private, no-store' } })
     response.headers.append('Set-Cookie', challengeCookie)
     return response
   }
@@ -565,7 +560,11 @@ export class Passkeys {
     let email = user?.email
     if (!email) {
       const existingSession = await getSession(this.c2(c))
-      if (existingSession.userId === userId) {
+      if (
+        existingSession.userId !== undefined &&
+        existingSession.userId !== null &&
+        String(existingSession.userId) === userId
+      ) {
         email = existingSession.email
       }
     }
@@ -579,11 +578,7 @@ export class Passkeys {
       rotate: true,
     })
 
-    const clearChallengeCookie = serialize(PASSKEY_CHALLENGE_COOKIE, '', {
-      path: '/',
-      httpOnly: true,
-      secure: true,
-      sameSite: 'lax',
+    const clearChallengeCookie = serializePasskeyChallengeCookie('', {
       domain: cookieDomain(this.c2(c), this.opts.domainLevels),
       maxAge: 0,
     })

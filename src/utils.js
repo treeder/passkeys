@@ -54,6 +54,19 @@ export function sliceDomain(domain, levels) {
   return parts.slice(-levels).join('.')
 }
 
+export const PASSKEY_CHALLENGE_COOKIE = 'passkey_challenge'
+
+export function serializePasskeyChallengeCookie(value, { domain, maxAge }) {
+  return serialize(PASSKEY_CHALLENGE_COOKIE, value, {
+    path: '/',
+    httpOnly: true,
+    secure: true,
+    sameSite: 'lax',
+    domain,
+    maxAge,
+  })
+}
+
 export function deleteCookies(c, options = {}) {
   let domain = cookieDomain(c, options.domainLevels)
   let cookies = []
@@ -65,15 +78,6 @@ export function deleteCookies(c, options = {}) {
       domain,
     }),
   )
-  cookies.push(
-    serialize('passkey_challenge', '', {
-      path: '/',
-      maxAge: 0,
-      httpOnly: true,
-      secure: true,
-      sameSite: 'lax',
-      domain,
-    }),
-  )
+  cookies.push(serializePasskeyChallengeCookie('', { domain, maxAge: 0 }))
   return cookies
 }

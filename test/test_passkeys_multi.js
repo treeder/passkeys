@@ -483,11 +483,10 @@ async function runTests() {
 
   // --- Test 14: SSR templates omit user="{}" for anonymous/empty users and deleteCookies clears passkey_challenge ---
   {
-    const { header } = await import('../functions/layout.js')
+    const { header, layout } = await import('../functions/layout.js')
     const { onRequest: signinOnRequest } = await import('../functions/signin.js')
     const { deleteCookies } = await import('../src/utils.js')
     const { Rend } = await import('rend')
-    const { layout } = await import('../functions/layout.js')
 
     // layout.js header() with undefined or empty user omits user attribute
     const anonHeader = header({ user: undefined })

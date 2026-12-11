@@ -204,6 +204,11 @@ async function runSecurityTests() {
     // Challenge cookie from start() must not issue a session cookie and must fail on new() and create()
     const startRes = await passkeys.start(makeReq('/auth/passkeys/start', { body: {} }))
     assert.strictEqual(startRes.status, 200)
+    assert.strictEqual(
+      startRes.headers.get('Cache-Control'),
+      'private, no-store',
+      'start() should set Cache-Control: private, no-store',
+    )
     const startSetCookies = startRes.headers.getSetCookie()
     assert.strictEqual(startSetCookies.length, 1)
     const startSetCookie = startSetCookies[0]
@@ -572,7 +577,33 @@ async function runSecurityTests() {
     const storedNumUser = JSON.parse(await kv.get('users-42'))
     assert.strictEqual(storedNumUser.email, 'num42@test.io')
 
-    console.log('✔ Security Test 5 passed: new() and create() work with c.data.user and numeric userId')
+    // verify() preserves fallback email from existing session with numeric userId when users-42 lacks email
+    delete storedNumUser.email
+    await kv.put('users-42', JSON.stringify(storedNumUser))
+    await kv.put('session-num-fallback', JSON.stringify({ id: 'num-fallback', userId: 42, email: 'num42@test.io' }))
+    const numStartRes = await passkeys.start(makeReq('/auth/passkeys/start', { body: {} }))
+    const numStartOpts = await numStartRes.json()
+    const numChalId = numStartRes.headers.get('Set-Cookie').match(/passkey_challenge=([^;]+)/)[1]
+    const numVerifyRes = await passkeys.verify(
+      makeReq('/auth/passkeys/verify', {
+        cookie: `session=num-fallback; passkey_challenge=${numChalId}`,
+        body: {
+          credential: await numAuth.buildAuthenticationCredential(numStartOpts.challenge, '42', 2, numStartOpts.rpId),
+        },
+      }),
+    )
+    assert.strictEqual(numVerifyRes.status, 200)
+    const numSessionCookie = numVerifyRes.headers.getSetCookie().find((c) => c.startsWith('session='))
+    const numNewSid = numSessionCookie.match(/session=([^;]+)/)[1]
+    const numNewSession = JSON.parse(await kv.get(`session-${numNewSid}`))
+    assert.strictEqual(numNewSession.userId, '42')
+    assert.strictEqual(
+      numNewSession.email,
+      'num42@test.io',
+      'verify() should preserve email from numeric existingSession.userId fallback',
+    )
+
+    console.log('✔ Security Test 5 passed: new(), create(), and verify() work with c.data.user and numeric userId')
   }
 
   console.log('\nAll passkey security tests passed successfully!')

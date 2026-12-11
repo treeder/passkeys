@@ -65,7 +65,11 @@ export class SignIn extends LitElement {
   async checkCapabilities() {
     if (window.PublicKeyCredential) {
       if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
-        this.capable = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+        try {
+          this.capable = Boolean(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())
+        } catch (e) {
+          this.capable = false
+        }
       }
       if (typeof PublicKeyCredential.isConditionalMediationAvailable === 'function') {
         try {
@@ -264,21 +268,11 @@ export class SignIn extends LitElement {
       })
 
       // Pass the options to the authenticator and wait for a response
-      let cred
-      try {
-        cred = await startAuthentication({
-          optionsJSON: challenge,
-          useBrowserAutofill: conditionalUI,
-          verifyBrowserAutofillInput: false,
-        })
-      } catch (e) {
-        if (conditionalUI) {
-          if (e.name == 'AbortError') {
-            return
-          }
-        }
-        throw e
-      }
+      const cred = await startAuthentication({
+        optionsJSON: challenge,
+        useBrowserAutofill: conditionalUI,
+        verifyBrowserAutofillInput: false,
+      })
 
       let r = await api(`${this.baseURL}/passkeys/verify`, {
         method: 'POST',
