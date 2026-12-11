@@ -65,11 +65,18 @@ async function runRecoveryTests() {
       },
       { domainLevels: 2 },
     )
-    assert(httpCookies.length >= 2, 'should emit host-only and domain-scoped cookies')
+    const httpSessionCookies = httpCookies.filter((c) => c.startsWith('session='))
+    assert(httpSessionCookies.length >= 2, 'should emit host-only and domain-scoped session cookies')
     for (const cookie of httpCookies) {
-      assert(!cookie.includes('Secure'), `HTTP deleteCookies should not include Secure: ${cookie}`)
       assert(cookie.includes('Max-Age=0'), `deleteCookies should set Max-Age=0: ${cookie}`)
     }
+    for (const cookie of httpSessionCookies) {
+      assert(!cookie.includes('Secure'), `HTTP session deleteCookies should not include Secure: ${cookie}`)
+    }
+    assert(
+      httpCookies.some((c) => c.startsWith('passkey_challenge=;') && c.includes('Max-Age=0')),
+      'should also clear passkey_challenge cookie',
+    )
     assert(
       httpCookies.some((c) => !c.includes('Domain=')),
       'should include host-only cookie clear',
@@ -131,8 +138,10 @@ async function runRecoveryTests() {
     })
     assert.strictEqual(resPage.status, 200, 'stale cookie on /signin should return 200')
     const pageCookies = resPage.headers.getSetCookie()
-    assert(pageCookies.length > 0, 'stale cookie response should include clearing Set-Cookie headers')
-    assert(pageCookies.every((c) => c.includes('Max-Age=0') && !c.includes('Secure')))
+    const pageSessionCookies = pageCookies.filter((c) => c.startsWith('session='))
+    assert(pageSessionCookies.length > 0, 'stale cookie response should include clearing session Set-Cookie headers')
+    assert(pageCookies.every((c) => c.includes('Max-Age=0')))
+    assert(pageSessionCookies.every((c) => !c.includes('Secure')))
 
     // 4b. Stale cookie on valid email verify skips clearing when downstream sets fresh Set-Cookie
     const resFresh = await globalMiddleware({

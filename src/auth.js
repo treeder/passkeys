@@ -43,10 +43,12 @@ async function setupUserSession(c, sessionID, { allowMissing = false } = {}) {
     throw new APIError('Session not found', { status: 401 })
   }
   let session = JSON.parse(r)
-  c.data.userId = session.userId
-  c.data.user = {
-    id: session.userId,
-    email: session.email,
+  if (session && session.userId !== undefined && session.userId !== null && String(session.userId).trim() !== '') {
+    c.data.userId = session.userId
+    c.data.user = {
+      id: session.userId,
+      email: session.email,
+    }
   }
 }
 
