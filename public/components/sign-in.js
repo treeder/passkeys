@@ -3,7 +3,7 @@ import 'material/buttons/button.js'
 import 'material/text/text-field.js'
 import { api } from 'api'
 import state from 'state'
-import { startRegistration, startAuthentication } from '../js/auth.js'
+import { startRegistration, startAuthentication } from '@simplewebauthn/browser'
 import { styles as sharedStyles } from '../css/styles.js'
 import { signOut } from '../js/signout.js'
 
@@ -59,24 +59,56 @@ export class SignIn extends LitElement {
       }
     }
 
+    if (typeof window.__passkeysStartup?.capable === 'boolean') {
+      this.capable = window.__passkeysStartup.capable
+    }
+    if (typeof window.__passkeysStartup?.conditionalMediationAvailable === 'boolean') {
+      this.conditionalMediationAvailable = window.__passkeysStartup.conditionalMediationAvailable
+    }
+    if (this.dataset.hasPasskey === 'true' || this.dataset.hasPasskey === 'false') {
+      this.hasPasskey = this.dataset.hasPasskey === 'true'
+    }
+
     this.checkCapabilities()
   }
 
   async checkCapabilities() {
-    if (window.PublicKeyCredential) {
-      if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
-        try {
-          this.capable = Boolean(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())
-        } catch (e) {
-          this.capable = false
-        }
+    const startup = window.__passkeysStartup
+    if (typeof startup?.capable === 'boolean') {
+      this.capable = startup.capable
+    } else if (startup?.capablePromise) {
+      try {
+        this.capable = Boolean(await startup.capablePromise)
+      } catch (e) {
+        this.capable = false
       }
-      if (typeof PublicKeyCredential.isConditionalMediationAvailable === 'function') {
-        try {
-          this.conditionalMediationAvailable = Boolean(await PublicKeyCredential.isConditionalMediationAvailable())
-        } catch (e) {
-          this.conditionalMediationAvailable = false
-        }
+    } else if (
+      window.PublicKeyCredential &&
+      typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function'
+    ) {
+      try {
+        this.capable = Boolean(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())
+      } catch (e) {
+        this.capable = false
+      }
+    }
+
+    if (typeof startup?.conditionalMediationAvailable === 'boolean') {
+      this.conditionalMediationAvailable = startup.conditionalMediationAvailable
+    } else if (startup?.conditionalMediationPromise) {
+      try {
+        this.conditionalMediationAvailable = Boolean(await startup.conditionalMediationPromise)
+      } catch (e) {
+        this.conditionalMediationAvailable = false
+      }
+    } else if (
+      window.PublicKeyCredential &&
+      typeof PublicKeyCredential.isConditionalMediationAvailable === 'function'
+    ) {
+      try {
+        this.conditionalMediationAvailable = Boolean(await PublicKeyCredential.isConditionalMediationAvailable())
+      } catch (e) {
+        this.conditionalMediationAvailable = false
       }
     }
 
@@ -88,6 +120,11 @@ export class SignIn extends LitElement {
     }
 
     if (!this.capable) return
+
+    if (this.dataset.hasPasskey === 'true' || this.dataset.hasPasskey === 'false') {
+      this.hasPasskey = this.dataset.hasPasskey === 'true'
+      return
+    }
 
     // see if we have a passkey
     try {
@@ -262,10 +299,17 @@ export class SignIn extends LitElement {
     this.error = null
     let challenge
     try {
-      challenge = await api(`${this.baseURL}/passkeys/start`, {
-        method: 'POST',
-        body: {},
-      })
+      const startup = window.__passkeysStartup
+      if (startup?.challengePromise && startup.baseURL === this.baseURL) {
+        const prefetchedChallenge = startup.challengePromise
+        startup.challengePromise = null
+        challenge = await prefetchedChallenge
+      } else {
+        challenge = await api(`${this.baseURL}/passkeys/start`, {
+          method: 'POST',
+          body: {},
+        })
+      }
 
       // Pass the options to the authenticator and wait for a response
       const cred = await startAuthentication({
