@@ -1,4 +1,7 @@
 import { serialize } from 'cookie-es'
+import { cookieDomain as cookieDomainForHost, sliceDomain } from '../public/js/cookies.js'
+
+export { sliceDomain }
 
 export function extractHost(c) {
   let req = c.request
@@ -37,32 +40,33 @@ export function hostURL(c) {
  * @returns {string} the cookie domain
  */
 export function cookieDomain(c, domainLevels) {
-  let h = hostname(c)
-  if (domainLevels) {
-    const sliced = sliceDomain(h, domainLevels)
-    return sliced
-  }
-  return h
+  return cookieDomainForHost(hostname(c), domainLevels)
 }
 
-export function sliceDomain(domain, levels) {
-  if (levels < 2) levels = 2
-  let parts = domain.split('.')
-  if (parts.length < levels) {
-    return domain
-  }
-  return parts.slice(-levels).join('.')
+export const PASSKEY_CHALLENGE_COOKIE = 'passkey_challenge'
+
+export function serializePasskeyChallengeCookie(value, { domain, maxAge }) {
+  return serialize(PASSKEY_CHALLENGE_COOKIE, value, {
+    path: '/',
+    httpOnly: true,
+    secure: true,
+    sameSite: 'lax',
+    domain,
+    maxAge,
+  })
 }
 
 export function deleteCookies(c, options = {}) {
+  let domain = cookieDomain(c, options.domainLevels)
   let cookies = []
   cookies.push(
     serialize('session', '', {
       path: '/',
       maxAge: 0,
       secure: true,
-      domain: cookieDomain(c, options.domainLevels),
+      domain,
     }),
   )
+  cookies.push(serializePasskeyChallengeCookie('', { domain, maxAge: 0 }))
   return cookies
 }

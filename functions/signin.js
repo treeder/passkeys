@@ -26,20 +26,21 @@ export async function onRequest(c) {
 }
 
 function renderHead(d) {
-  const startChallengeScript = d.user
+  const isSignedIn = Boolean(d.user?.id || d.user?.email)
+  const startChallengeScript = isSignedIn
     ? ''
     : `
-      if (window.PublicKeyCredential) {
-        startup.challengePromise = fetch('/v2/auth/passkeys/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-        }).then(async (res) => {
-          if (!res.ok) throw new Error('Failed to start passkey authentication')
-          return res.json()
-        })
-        startup.challengePromise.catch(() => {})
-      }`
+            if (startup.conditionalMediationAvailable) {
+              startup.challengePromise = fetch('/v2/auth/passkeys/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}',
+              }).then(async (res) => {
+                if (!res.ok) throw new Error('Failed to start passkey authentication')
+                return res.json()
+              })
+              startup.challengePromise.catch(() => {})
+            }`
 
   return html`
     <link rel="modulepreload" href="/components/sign-in.js" />
@@ -54,6 +55,8 @@ function renderHead(d) {
           baseURL: '/v2/auth',
           capable: null,
           capablePromise: null,
+          conditionalMediationAvailable: null,
+          conditionalMediationPromise: null,
           challengePromise: null,
         }
         if (
@@ -73,7 +76,21 @@ function renderHead(d) {
           startup.capable = false
           startup.capablePromise = Promise.resolve(false)
         }
-        ${startChallengeScript}
+        if (window.PublicKeyCredential && typeof PublicKeyCredential.isConditionalMediationAvailable === 'function') {
+          startup.conditionalMediationPromise = PublicKeyCredential.isConditionalMediationAvailable()
+            .then((ok) => {
+              startup.conditionalMediationAvailable = Boolean(ok)
+              ${startChallengeScript}
+              return startup.conditionalMediationAvailable
+            })
+            .catch(() => {
+              startup.conditionalMediationAvailable = false
+              return false
+            })
+        } else {
+          startup.conditionalMediationAvailable = false
+          startup.conditionalMediationPromise = Promise.resolve(false)
+        }
         window.__passkeysStartup = startup
       })()
     </script>
@@ -87,7 +104,7 @@ function render(d) {
 
     <div class="flex jcc w100">
       ${
-        d.user
+        d.user?.id || d.user?.email
           ? html`<sign-in
               baseURL="/v2/auth"
               ${hasPasskeyAttr}

@@ -1,8 +1,9 @@
 import { slot } from 'rend'
 
 export async function layout(d) {
+  const head = await slot('head', d)
   return `
-    ${await header(d)}
+    ${header(d, head)}
 
     <div class="container">
         <div class="flex g12">
@@ -15,7 +16,7 @@ export async function layout(d) {
     `
 }
 
-export async function header(d) {
+export function header(d, head = '') {
   return `
   <!DOCTYPE html>
   <html>
@@ -53,7 +54,7 @@ export async function header(d) {
     <link rel="modulepreload" href="/js/signout.js">
     <link rel="modulepreload" href="/js/cookies.js">
     <script type="module" src="/components/sign-in-button.js"></script>
-    ${await slot('head', d)}
+    ${head}
     <link rel="stylesheet" href="/css/styles.css">
 
   </head>
@@ -75,7 +76,7 @@ function nav(d) {
               <!-- Right stuff -->
               <div>
                 ${
-                  d.user
+                  d.user?.id || d.user?.email
                     ? `<sign-in-button user="${JSON.stringify(d.user).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}"></sign-in-button>`
                     : `<sign-in-button></sign-in-button>`
                 }
