@@ -7,6 +7,7 @@ import {
   extractErrorMessage,
   formatPasskeyError,
   shouldIgnoreConditionalError,
+  runConditionalPasskeyProbe,
   normalizeCooldownSeconds,
   detectPasskeyCapabilities,
 } from '../public/components/sign-in-helpers.js'
@@ -76,7 +77,63 @@ async function runSignInComponentTests() {
     assert.strictEqual(shouldIgnoreConditionalError({ name: 'NotAllowedError' }), true)
     assert.strictEqual(shouldIgnoreConditionalError(new Error('network error')), true)
     assert.strictEqual(shouldIgnoreConditionalError(null), false)
-    console.log('✔ Sign-In Test 4 passed: shouldIgnoreConditionalError absorbs background probe errors')
+
+    // runConditionalPasskeyProbe absorbs probe-phase errors cleanly
+    const ignoredStart = await runConditionalPasskeyProbe({
+      getChallenge: async () => {
+        throw new Error('offline')
+      },
+      authenticate: async () => {
+        throw new Error('should not be called')
+      },
+    })
+    assert.strictEqual(ignoredStart.status, 'ignored')
+    assert.strictEqual(ignoredStart.credential, null)
+
+    const ignoredAuth = await runConditionalPasskeyProbe({
+      getChallenge: async () => ({ challenge: 'abc' }),
+      authenticate: async () => {
+        const err = new Error('aborted')
+        err.name = 'AbortError'
+        throw err
+      },
+    })
+    assert.strictEqual(ignoredAuth.status, 'ignored')
+    assert.strictEqual(ignoredAuth.credential, null)
+
+    // runConditionalPasskeyProbe aborts when stale before or after authentication
+    let authCalledWhenStale = false
+    const abortedBeforeAuth = await runConditionalPasskeyProbe({
+      getChallenge: async () => ({ challenge: 'abc' }),
+      authenticate: async () => {
+        authCalledWhenStale = true
+        return { id: 'cred-1' }
+      },
+      shouldAbort: () => true,
+    })
+    assert.strictEqual(abortedBeforeAuth.status, 'aborted')
+    assert.strictEqual(authCalledWhenStale, false)
+
+    let abortStep = 0
+    const abortedAfterAuth = await runConditionalPasskeyProbe({
+      getChallenge: async () => ({ challenge: 'abc' }),
+      authenticate: async () => ({ id: 'cred-1' }),
+      shouldAbort: () => ++abortStep > 1,
+    })
+    assert.strictEqual(abortedAfterAuth.status, 'aborted')
+    assert.strictEqual(abortedAfterAuth.credential, null)
+
+    // runConditionalPasskeyProbe returns credential for post-assertion verification
+    const credResult = await runConditionalPasskeyProbe({
+      getChallenge: async () => ({ challenge: 'abc' }),
+      authenticate: async (challenge) => ({ id: 'cred-1', challenge: challenge.challenge }),
+    })
+    assert.deepStrictEqual(credResult, {
+      status: 'credential',
+      credential: { id: 'cred-1', challenge: 'abc' },
+    })
+
+    console.log('✔ Sign-In Test 4 passed: conditional probe absorbs background errors and hands off credentials')
   }
 
   // 5. normalizeCooldownSeconds validates cooldown inputs
@@ -154,7 +211,13 @@ async function runSignInComponentTests() {
     assert(signInSource.includes('this._handleResend'), 'confirmation view supports resend')
     assert(signInSource.includes('Use a different email'), 'confirmation view supports changing email')
     assert(signInSource.includes('this._clearCooldownTimer()'), 'clears cooldown timer on disconnect/change')
+    assert(signInSource.includes('this._cancelConditionalProbe()'), 'cancels conditional probe on disconnect/disable')
+    assert(signInSource.includes('runConditionalPasskeyProbe'), 'isolates conditional probe from post-assertion verify')
+    assert(signInSource.includes('this._verifyPasskeyCredential('), 'verifies credentials with user-facing errors')
+    assert(signInSource.includes('this._rearmConditionalIfEligible()'), 're-arms conditional UI after failed verify')
     assert(signInSource.includes('shouldIgnoreConditionalError'), 'conditional autofill swallows background errors')
+    assert(signInSource.includes('inputmode="email"'), 'sets inputmode="email" on md-text-field')
+    assert(signInSource.includes('@change=${'), 'syncs autofilled email values on change events')
     assert(!signInSource.includes('color: blue'), 'removed leftover demo p { color: blue } style')
     assert(!signInSource.includes('bufferToBase64URL'), 'removed dead bufferToBase64URL helper')
     assert(!signInSource.includes('base64URLToBuffer'), 'removed dead base64URLToBuffer helper')
@@ -179,7 +242,13 @@ async function runSignInComponentTests() {
     }
     assert(signInSource.includes('<slot name="header"></slot>'), 'sign-in.js exposes header slot')
     assert(signInSource.includes('<slot name="footer"></slot>'), 'sign-in.js exposes footer slot')
-    for (const eventName of ["'email-start'", "'email-sent'", "'passkey-verified'", "'auth-error'"]) {
+    for (const eventName of [
+      "'email-start'",
+      "'email-sent'",
+      "'passkey-verified'",
+      "'passkey-created'",
+      "'auth-error'",
+    ]) {
       assert(signInSource.includes(eventName), `sign-in.js dispatches ${eventName} event`)
     }
 

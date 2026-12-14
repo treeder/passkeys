@@ -3,7 +3,7 @@ import 'material/buttons/button.js'
 import 'material/text/text-field.js'
 import { api } from 'api'
 import state from 'state'
-import { startRegistration, startAuthentication } from '../js/auth.js'
+import { startRegistration, startAuthentication, WebAuthnAbortService } from '../js/auth.js'
 import { styles as sharedStyles } from '../css/styles.js'
 import { signOut } from '../js/signout.js'
 import {
@@ -13,6 +13,7 @@ import {
   extractErrorMessage,
   formatPasskeyError,
   shouldIgnoreConditionalError,
+  runConditionalPasskeyProbe,
   normalizeCooldownSeconds,
   detectPasskeyCapabilities,
 } from './sign-in-helpers.js'
@@ -154,6 +155,8 @@ export class SignIn extends LitElement {
 
     this._cooldownTimer = null
     this._conditionalProbeStarted = false
+    this._conditionalProbeActive = false
+    this._conditionalProbeId = 0
     this._connected = false
   }
 
@@ -184,14 +187,45 @@ export class SignIn extends LitElement {
     super.disconnectedCallback()
     this._connected = false
     this._clearCooldownTimer()
+    this._cancelConditionalProbe()
   }
 
   updated(changed) {
     if (changed.has('email') && this.email && !this._emailValue && !this.success) {
       this._emailValue = this.email
     }
-    if (changed.has('enablePasskeys') && this.enablePasskeys && !changed.get('enablePasskeys')) {
-      this.checkCapabilities()
+    if (changed.has('enablePasskeys')) {
+      if (!this.enablePasskeys) {
+        this.capable = false
+        this.conditionalMediationAvailable = false
+        this._cancelConditionalProbe()
+      } else if (!changed.get('enablePasskeys')) {
+        this.checkCapabilities()
+      }
+    }
+  }
+
+  _cancelConditionalProbe() {
+    this._conditionalProbeId += 1
+    this._conditionalProbeStarted = false
+    if (this._conditionalProbeActive) {
+      this._conditionalProbeActive = false
+      if (typeof WebAuthnAbortService?.cancelCeremony === 'function') {
+        WebAuthnAbortService.cancelCeremony()
+      }
+    }
+  }
+
+  _rearmConditionalIfEligible() {
+    if (
+      this._connected &&
+      this.enablePasskeys &&
+      this.conditionalMediationAvailable &&
+      !this.success &&
+      !this.isLoggedIn()
+    ) {
+      this._conditionalProbeStarted = true
+      this._signinConditional()
     }
   }
 
@@ -204,7 +238,7 @@ export class SignIn extends LitElement {
 
     if (typeof window !== 'undefined' && window.PublicKeyCredential) {
       const capabilities = await detectPasskeyCapabilities(window.PublicKeyCredential)
-      if (!this._connected) return
+      if (!this._connected || !this.enablePasskeys) return
       this.capable = capabilities.capable
       this.conditionalMediationAvailable = capabilities.conditionalMediationAvailable
     } else {
@@ -307,12 +341,18 @@ export class SignIn extends LitElement {
       return html`
         <div class="sign-in-container">
           <slot name="header"></slot>
-          ${err} ${status}
+          ${err}
           <div class="success" role="status" aria-live="polite">
             <div>${successMessage}</div>
             ${
               isEmailConfirmation
-                ? html`<div style="margin-top: 8px;">Sent to <strong>${this._submittedEmail}</strong>.</div>`
+                ? html`<div style="margin-top: 8px;">
+                    ${
+                      this._statusMessage
+                        ? this._statusMessage
+                        : html`Sent to <strong>${this._submittedEmail}</strong>.`
+                    }
+                  </div>`
                 : nothing
             }
             ${successLink ? html`<div><a class="verify-link" href="${successLink}">Click to verify</a></div>` : nothing}
@@ -400,6 +440,7 @@ export class SignIn extends LitElement {
             color="filled"
             label="Email"
             type="email"
+            inputmode="email"
             id="email"
             name="email"
             spellcheck="false"
@@ -407,6 +448,9 @@ export class SignIn extends LitElement {
             .value=${this._emailValue}
             ?disabled=${busy}
             @input=${(e) => {
+              this._emailValue = e.target.value
+            }}
+            @change=${(e) => {
               this._emailValue = e.target.value
             }}
             @keydown=${this._handleInputKeyDown}
@@ -469,7 +513,7 @@ export class SignIn extends LitElement {
   }
 
   _handleInputKeyDown(e) {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault()
       this.emailStart(e)
     }
@@ -510,6 +554,7 @@ export class SignIn extends LitElement {
         body,
       })
       if (!this._connected) return
+      this._cancelConditionalProbe()
       this._submittedEmail = email
       this._emailValue = email
       this.success = r
@@ -575,11 +620,35 @@ export class SignIn extends LitElement {
         emailF.select()
       }
     }
+    this._rearmConditionalIfEligible()
   }
 
   // for onclick
   async signin() {
     return this.signin2(false)
+  }
+
+  async _verifyPasskeyCredential(cred, { conditionalUI = false } = {}) {
+    const r = await api(`${this.baseURL}/passkeys/verify`, {
+      method: 'POST',
+      body: {
+        credential: cred,
+      },
+    })
+    if (!this._connected) return false
+    if (!r?.verified) {
+      const message = 'Passkey verification failed. Please try again or sign in with email instead.'
+      this.error = { message }
+      this._emit('auth-error', { action: 'passkey', error: r, message, conditionalUI })
+      return false
+    }
+    this._submittedEmail = ''
+    this.success = { message: 'You signed in with a passkey!' }
+    const ev = this._emit('passkey-verified', { response: r, conditionalUI }, { cancelable: true })
+    if (!ev.defaultPrevented) {
+      window.location.href = this.afterLoginHref || '/'
+    }
+    return true
   }
 
   async signin2(conditionalUI = false) {
@@ -589,9 +658,11 @@ export class SignIn extends LitElement {
     if (this._passkeyBusy || this._submitting) {
       return
     }
+    this._cancelConditionalProbe()
     this.error = null
     this._statusMessage = ''
     this._passkeyBusy = true
+    let verified = false
     try {
       const challenge = await api(`${this.baseURL}/passkeys/start`, {
         method: 'POST',
@@ -604,72 +675,90 @@ export class SignIn extends LitElement {
         useBrowserAutofill: false,
         verifyBrowserAutofillInput: false,
       })
-
-      const r = await api(`${this.baseURL}/passkeys/verify`, {
-        method: 'POST',
-        body: {
-          credential: cred,
-        },
-      })
       if (!this._connected) return
-      if (!r?.verified) {
-        const message = 'Passkey verification failed. Please try again or sign in with email instead.'
-        this.error = { message }
-        this._emit('auth-error', { action: 'passkey', error: r, message })
-        return
-      }
-      this._submittedEmail = ''
-      this.success = { message: 'You signed in with a passkey!' }
-      const ev = this._emit('passkey-verified', { response: r, conditionalUI: false }, { cancelable: true })
-      if (!ev.defaultPrevented) {
-        window.location.href = this.afterLoginHref || '/'
-      }
+
+      verified = await this._verifyPasskeyCredential(cred, { conditionalUI: false })
     } catch (e) {
       if (!this._connected) return
       const message = formatPasskeyError(e)
       this.error = { message, cause: e }
-      this._emit('auth-error', { action: 'passkey', error: e, message })
-      if (this.enablePasskeys && this.conditionalMediationAvailable && !this.success && !this.isLoggedIn()) {
-        this._signinConditional()
-      }
+      this._emit('auth-error', { action: 'passkey', error: e, message, conditionalUI: false })
     } finally {
       this._passkeyBusy = false
+    }
+    if (!verified) {
+      this._rearmConditionalIfEligible()
     }
   }
 
   async _signinConditional() {
+    if (
+      !this._connected ||
+      !this.enablePasskeys ||
+      !this.conditionalMediationAvailable ||
+      this.success ||
+      this.isLoggedIn()
+    ) {
+      return
+    }
+    const probeId = ++this._conditionalProbeId
+    const isStale = () =>
+      !this._connected ||
+      !this.enablePasskeys ||
+      this.success ||
+      this.isLoggedIn() ||
+      probeId !== this._conditionalProbeId
+
+    this._conditionalProbeActive = true
+    let probeResult
     try {
-      const challenge = await api(`${this.baseURL}/passkeys/start`, {
-        method: 'POST',
-        body: {},
+      probeResult = await runConditionalPasskeyProbe({
+        getChallenge: () =>
+          api(`${this.baseURL}/passkeys/start`, {
+            method: 'POST',
+            body: {},
+          }),
+        authenticate: (challenge) =>
+          startAuthentication({
+            optionsJSON: challenge,
+            useBrowserAutofill: true,
+            verifyBrowserAutofillInput: false,
+          }),
+        shouldAbort: isStale,
       })
-      if (!this._connected || this.success) return
-
-      const cred = await startAuthentication({
-        optionsJSON: challenge,
-        useBrowserAutofill: true,
-        verifyBrowserAutofillInput: false,
-      })
-      if (!cred || !this._connected) return
-
-      const r = await api(`${this.baseURL}/passkeys/verify`, {
-        method: 'POST',
-        body: {
-          credential: cred,
-        },
-      })
-      if (!this._connected || !r?.verified) return
-
-      this._submittedEmail = ''
-      this.success = { message: 'You signed in with a passkey!' }
-      const ev = this._emit('passkey-verified', { response: r, conditionalUI: true }, { cancelable: true })
-      if (!ev.defaultPrevented) {
-        window.location.href = this.afterLoginHref || '/'
+    } finally {
+      if (probeId === this._conditionalProbeId) {
+        this._conditionalProbeActive = false
       }
+    }
+
+    if (probeResult.status !== 'credential' || !probeResult.credential || isStale()) {
+      if (probeResult.status === 'error' && !shouldIgnoreConditionalError(probeResult.error)) {
+        console.error(probeResult.error)
+      }
+      return
+    }
+    if (this._passkeyBusy || this._submitting) {
+      return
+    }
+
+    this.error = null
+    this._statusMessage = ''
+    this._passkeyBusy = true
+    let verified = false
+    try {
+      verified = await this._verifyPasskeyCredential(probeResult.credential, { conditionalUI: true })
     } catch (e) {
-      if (shouldIgnoreConditionalError(e)) {
-        return
-      }
+      if (!this._connected) return
+      const message = formatPasskeyError(e)
+      console.error(e)
+      this.error = { message, cause: e }
+      this._emit('auth-error', { action: 'passkey', error: e, message, conditionalUI: true })
+    } finally {
+      this._passkeyBusy = false
+    }
+    if (!verified) {
+      this._rearmConditionalIfEligible()
     }
   }
 
@@ -710,6 +799,7 @@ export class SignIn extends LitElement {
               >Continue to dashboard</a
             >`,
         }
+        this._emit('passkey-created', { response: r, userId })
       }
     } catch (err) {
       if (!this._connected) return

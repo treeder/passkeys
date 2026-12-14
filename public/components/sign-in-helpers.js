@@ -55,6 +55,26 @@ export function shouldIgnoreConditionalError(err) {
   return Boolean(err)
 }
 
+export async function runConditionalPasskeyProbe({ getChallenge, authenticate, shouldAbort = () => false }) {
+  try {
+    const challenge = await getChallenge()
+    if (shouldAbort()) {
+      return { status: 'aborted', credential: null }
+    }
+    const credential = await authenticate(challenge)
+    if (!credential || shouldAbort()) {
+      return { status: 'aborted', credential: null }
+    }
+    return { status: 'credential', credential }
+  } catch (error) {
+    return {
+      status: shouldIgnoreConditionalError(error) ? 'ignored' : 'error',
+      credential: null,
+      error,
+    }
+  }
+}
+
 export function normalizeCooldownSeconds(seconds, fallback = RESEND_COOLDOWN_SECONDS) {
   const num = Number(seconds)
   if (!Number.isFinite(num) || num < 0) return fallback

@@ -130,7 +130,8 @@ Events (all bubble and cross shadow DOM boundaries):
 - `email-start`: `{ email, isResend }`
 - `email-sent`: `{ email, isResend, response }`
 - `passkey-verified`: `{ response, conditionalUI }` (cancelable via `event.preventDefault()` to handle navigation yourself)
-- `auth-error`: `{ action, error, message }`
+- `passkey-created`: `{ response, userId }`
+- `auth-error`: `{ action, error, message, conditionalUI? }`
 
 Using a CDN:
 
