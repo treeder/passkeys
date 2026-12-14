@@ -623,9 +623,14 @@ async function runTests() {
     // Client component checks for conditional mediation, autocomplete, error handling, and sign-in-button fallback
     const fs = await import('node:fs/promises')
     const signInSource = await fs.readFile(new URL('../public/components/sign-in.js', import.meta.url), 'utf8')
+    const signInHelpersSource = await fs.readFile(
+      new URL('../public/components/sign-in-helpers.js', import.meta.url),
+      'utf8',
+    )
     assert(
-      signInSource.includes('PublicKeyCredential.isConditionalMediationAvailable'),
-      'sign-in.js should check isConditionalMediationAvailable()',
+      signInSource.includes('detectPasskeyCapabilities') &&
+        signInHelpersSource.includes('isConditionalMediationAvailable'),
+      'sign-in component should check isConditionalMediationAvailable() via detectPasskeyCapabilities()',
     )
     assert(
       signInSource.includes("autocomplete=\"${this.conditionalMediationAvailable ? 'email webauthn' : 'email'}\""),
