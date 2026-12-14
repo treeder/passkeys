@@ -117,7 +117,7 @@ Attributes / properties:
 - `passkey-label` / `passkey-busy-label`: Labels for the explicit passkey button (defaults to `Sign in with Passkey` / `Signing in...`).
 - `helper-text`: Optional helper text displayed below the form.
 - `enable-passkeys`: Set to `"false"` (or `.enablePasskeys = false`) to disable passkey probing and UI for email-only flows (defaults to `true`).
-- `resend-cooldown`: Cooldown in seconds before the **Resend link** button is re-enabled (defaults to `30`).
+- `resend-cooldown`: Cooldown in seconds before the **Resend link** button is re-enabled (property: `.resendCooldownSeconds`, defaults to `30`).
 - `extra-email-payload`: Optional JSON string attribute or object property merged into the `POST /email/start` request body (e.g. `{"plan":"pro"}`).
 
 Slots:
