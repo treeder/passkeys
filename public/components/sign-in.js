@@ -100,7 +100,12 @@ export class SignIn extends LitElement {
         fromAttribute: (value) => parseBooleanAttr(value, true),
       },
     },
-    resendCooldownSeconds: { type: Number, attribute: 'resend-cooldown' },
+    resendCooldownSeconds: {
+      attribute: 'resend-cooldown',
+      converter: {
+        fromAttribute: (value) => normalizeCooldownSeconds(value, RESEND_COOLDOWN_SECONDS),
+      },
+    },
     extraEmailPayload: {
       attribute: 'extra-email-payload',
       converter: {
@@ -326,9 +331,6 @@ export class SignIn extends LitElement {
 
   render() {
     const err = this.error ? html`<div class="error" role="alert">${extractErrorMessage(this.error)}</div>` : nothing
-    const status = this._statusMessage
-      ? html`<div class="status" role="status" aria-live="polite">${this._statusMessage}</div>`
-      : nothing
 
     if (this.success) {
       const successMessage = typeof this.success === 'string' ? this.success : this.success.message
@@ -437,7 +439,7 @@ export class SignIn extends LitElement {
     return html`
       <div class="sign-in-container">
         <slot name="header"></slot>
-        ${err} ${status}
+        ${err}
         <form class="sign-in-form" @submit=${this.emailStart}>
           <md-text-field
             color="filled"
