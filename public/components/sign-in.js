@@ -187,21 +187,24 @@ export class SignIn extends LitElement {
     super.disconnectedCallback()
     this._connected = false
     this._clearCooldownTimer()
+    this._cooldownRemaining = 0
     this._cancelConditionalProbe()
   }
 
-  updated(changed) {
+  willUpdate(changed) {
     if (changed.has('email') && this.email && !this._emailValue && !this.success) {
       this._emailValue = this.email
     }
-    if (changed.has('enablePasskeys')) {
-      if (!this.enablePasskeys) {
-        this.capable = false
-        this.conditionalMediationAvailable = false
-        this._cancelConditionalProbe()
-      } else if (!changed.get('enablePasskeys')) {
-        this.checkCapabilities()
-      }
+    if (changed.has('enablePasskeys') && !this.enablePasskeys) {
+      this.capable = false
+      this.conditionalMediationAvailable = false
+      this._cancelConditionalProbe()
+    }
+  }
+
+  updated(changed) {
+    if (changed.has('enablePasskeys') && this.enablePasskeys && changed.get('enablePasskeys') === false) {
+      this.checkCapabilities()
     }
   }
 
@@ -536,7 +539,7 @@ export class SignIn extends LitElement {
     if (emailF && typeof emailF.reportValidity === 'function' && !emailF.reportValidity()) {
       return
     }
-    let email = String(emailF ? emailF.value : this._emailValue)
+    let email = String(emailF?.value ?? this._emailValue ?? '')
       .trim()
       .toLowerCase()
     if (!email) {
@@ -586,13 +589,13 @@ export class SignIn extends LitElement {
         method: 'POST',
         body,
       })
-      if (!this._connected) return
+      if (!this._connected || this._submittedEmail !== email) return
       this.success = r
       this._statusMessage = `We sent a new sign-in link to ${email}.`
       this._startCooldown()
       this._emit('email-sent', { email, isResend: true, response: r })
     } catch (err) {
-      if (!this._connected) return
+      if (!this._connected || this._submittedEmail !== email) return
       const message = extractErrorMessage(err, 'Unable to resend the sign-in link. Please try again.')
       console.error(err)
       this.error = { message, cause: err }
@@ -603,6 +606,9 @@ export class SignIn extends LitElement {
   }
 
   async _handleChangeEmail() {
+    if (this._resending) {
+      return
+    }
     this._clearCooldownTimer()
     this._cooldownRemaining = 0
     this.error = null
@@ -779,6 +785,7 @@ export class SignIn extends LitElement {
       const attResp = await startRegistration({
         optionsJSON: regOptions,
       })
+      if (!this._connected) return
 
       const r = await api(`${this.baseURL}/passkeys/create`, {
         method: 'POST',

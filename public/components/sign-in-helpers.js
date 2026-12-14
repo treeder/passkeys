@@ -76,6 +76,14 @@ export async function runConditionalPasskeyProbe({ getChallenge, authenticate, s
 }
 
 export function normalizeCooldownSeconds(seconds, fallback = RESEND_COOLDOWN_SECONDS) {
+  if (
+    seconds === null ||
+    seconds === undefined ||
+    typeof seconds === 'boolean' ||
+    (typeof seconds === 'string' && seconds.trim() === '')
+  ) {
+    return fallback
+  }
   const num = Number(seconds)
   if (!Number.isFinite(num) || num < 0) return fallback
   return Math.floor(num)

@@ -144,6 +144,12 @@ async function runSignInComponentTests() {
     assert.strictEqual(normalizeCooldownSeconds(12.9), 12)
     assert.strictEqual(normalizeCooldownSeconds(-5), 30)
     assert.strictEqual(normalizeCooldownSeconds(Number.NaN), 30)
+    assert.strictEqual(normalizeCooldownSeconds(null), 30)
+    assert.strictEqual(normalizeCooldownSeconds(undefined), 30)
+    assert.strictEqual(normalizeCooldownSeconds(''), 30)
+    assert.strictEqual(normalizeCooldownSeconds('   '), 30)
+    assert.strictEqual(normalizeCooldownSeconds(false), 30)
+    assert.strictEqual(normalizeCooldownSeconds(true), 30)
     assert.strictEqual(normalizeCooldownSeconds('invalid', 20), 20)
     console.log('✔ Sign-In Test 5 passed: normalizeCooldownSeconds handles edge cases')
   }
