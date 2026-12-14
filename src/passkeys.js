@@ -1,6 +1,7 @@
+import { parse } from 'cookie-es'
 import { nanoid } from 'nanoid'
-import { cookieDomain, hostname, hostURL } from './utils.js'
-import { getSession, setSession, updateSession } from './sessions.js'
+import { PASSKEY_CHALLENGE_COOKIE, cookieDomain, hostname, hostURL, serializePasskeyChallengeCookie } from './utils.js'
+import { getSession, setSession } from './sessions.js'
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
@@ -10,6 +11,9 @@ import {
 import { isoBase64URL, isoUint8Array } from '@simplewebauthn/server/helpers'
 import { ConsoleLogger } from 'console-logger'
 import { APIError } from 'api'
+
+const PASSKEY_CHALLENGE_PREFIX = 'auth-challenge-'
+const PASSKEY_CHALLENGE_TTL = 300
 
 function getStoredCredentialId(record) {
   if (!record || typeof record !== 'object') return null
@@ -394,18 +398,20 @@ export class Passkeys {
       userVerification: 'preferred',
     })
 
-    let { cookies } = await updateSession(
-      this.c2(c),
-      {
-        challenge: options.challenge,
-      },
-      { domainLevels: this.opts.domainLevels },
+    const challengeId = nanoid(40)
+    await this.opts.kv.put(
+      `${PASSKEY_CHALLENGE_PREFIX}${challengeId}`,
+      JSON.stringify({ challenge: options.challenge }),
+      { expirationTtl: PASSKEY_CHALLENGE_TTL },
     )
 
-    let response = Response.json(options)
-    for (let cookie of cookies) {
-      response.headers.append('Set-Cookie', cookie)
-    }
+    const challengeCookie = serializePasskeyChallengeCookie(challengeId, {
+      domain: cookieDomain(this.c2(c), this.opts.domainLevels),
+      maxAge: PASSKEY_CHALLENGE_TTL,
+    })
+
+    let response = Response.json(options, { headers: { 'Cache-Control': 'private, no-store' } })
+    response.headers.append('Set-Cookie', challengeCookie)
     return response
   }
 
@@ -441,8 +447,24 @@ export class Passkeys {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }
 
-    let sessionData = await getSession(this.c2(c))
-    let challenge = sessionData.challenge
+    const cookieHeader = c.request.headers.get('cookie') || ''
+    const parsedCookies = parse(cookieHeader)
+    const challengeId = parsedCookies[PASSKEY_CHALLENGE_COOKIE]
+    if (!challengeId) {
+      return Response.json({ error: { message: 'Authentication challenge expired or missing' } }, { status: 401 })
+    }
+    const challengeKey = `${PASSKEY_CHALLENGE_PREFIX}${challengeId}`
+    const challengeRaw = await this.opts.kv.get(challengeKey)
+    if (!challengeRaw) {
+      return Response.json({ error: { message: 'Authentication challenge expired or missing' } }, { status: 401 })
+    }
+    let challengeRecord
+    try {
+      challengeRecord = JSON.parse(challengeRaw)
+    } catch {
+      return Response.json({ error: { message: 'Authentication challenge expired or missing' } }, { status: 401 })
+    }
+    let challenge = challengeRecord?.challenge
     if (!challenge) {
       return Response.json({ error: { message: 'Authentication challenge expired or missing' } }, { status: 401 })
     }
@@ -510,6 +532,14 @@ export class Passkeys {
 
     if (!verification.verified) return Response.json({ error: { message: 'verification failed' } }, { status: 401 })
 
+    if (typeof this.opts.kv.delete === 'function') {
+      try {
+        await this.opts.kv.delete(challengeKey)
+      } catch (e) {
+        this.opts.logger.log('Failed to delete auth challenge:', e)
+      }
+    }
+
     // update counter
     shallowCopy.counter = verification.authenticationInfo.newCounter
     await this.opts.kv.put(`passkeys-${shallowCopy.id}`, JSON.stringify(shallowCopy))
@@ -527,7 +557,17 @@ export class Passkeys {
       }
     }
 
-    const email = user?.email ?? (sessionData.userId === userId ? sessionData.email : undefined)
+    let email = user?.email
+    if (!email) {
+      const existingSession = await getSession(this.c2(c))
+      if (
+        existingSession.userId !== undefined &&
+        existingSession.userId !== null &&
+        String(existingSession.userId) === userId
+      ) {
+        email = existingSession.email
+      }
+    }
     if (this.opts.passkeyVerified) {
       await this.opts.passkeyVerified({ userId, email })
     }
@@ -538,6 +578,11 @@ export class Passkeys {
       rotate: true,
     })
 
+    const clearChallengeCookie = serializePasskeyChallengeCookie('', {
+      domain: cookieDomain(this.c2(c), this.opts.domainLevels),
+      maxAge: 0,
+    })
+
     let response = Response.json(
       { verified: verification.verified },
       { headers: { 'Cache-Control': 'private, no-store' } },
@@ -545,6 +590,7 @@ export class Passkeys {
     for (let cookie of cookies) {
       response.headers.append('Set-Cookie', cookie)
     }
+    response.headers.append('Set-Cookie', clearChallengeCookie)
     return response
   }
 

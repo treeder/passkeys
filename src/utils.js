@@ -43,15 +43,30 @@ export function cookieDomain(c, domainLevels) {
   return cookieDomainForHost(hostname(c), domainLevels)
 }
 
+export const PASSKEY_CHALLENGE_COOKIE = 'passkey_challenge'
+
+export function serializePasskeyChallengeCookie(value, { domain, maxAge }) {
+  return serialize(PASSKEY_CHALLENGE_COOKIE, value, {
+    path: '/',
+    httpOnly: true,
+    secure: true,
+    sameSite: 'lax',
+    domain,
+    maxAge,
+  })
+}
+
 export function deleteCookies(c, options = {}) {
+  let domain = cookieDomain(c, options.domainLevels)
   let cookies = []
   cookies.push(
     serialize('session', '', {
       path: '/',
       maxAge: 0,
       secure: true,
-      domain: cookieDomain(c, options.domainLevels),
+      domain,
     }),
   )
+  cookies.push(serializePasskeyChallengeCookie('', { domain, maxAge: 0 }))
   return cookies
 }

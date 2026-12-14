@@ -63,7 +63,7 @@ function nav(d) {
               <!-- Right stuff -->
               <div>
                 ${
-                  d.user
+                  d.user?.id || d.user?.email
                     ? `<sign-in-button user="${JSON.stringify(d.user).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}"></sign-in-button>`
                     : `<sign-in-button></sign-in-button>`
                 }

@@ -18,7 +18,7 @@ function render(d) {
 
     <div class="flex jcc w100">
       ${
-        d.user
+        d.user?.id || d.user?.email
           ? html`<sign-in
               baseURL="/v2/auth"
               user="${JSON.stringify(d.user).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}"></sign-in>`
