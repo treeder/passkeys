@@ -107,9 +107,31 @@ On your sign in page, add:
 <sign-in baseURL="/auth"></sign-in>
 ```
 
-Attributes:
+Attributes / properties:
 
-- baseURL:
+- `baseURL`: Base URL for the auth endpoints (e.g. `/auth`).
+- `afterLoginHref`: Redirect destination after sign-in (defaults to `/dashboard`).
+- `user`: Optional logged-in user object (or JSON string).
+- `email`: Optional prefilled email address.
+- `submit-label` / `sending-label`: Labels for the email submit button (defaults to `Continue` / `Sending...`).
+- `passkey-label` / `passkey-busy-label`: Labels for the explicit passkey button (defaults to `Sign in with Passkey` / `Signing in...`).
+- `helper-text`: Optional helper text displayed below the form.
+- `enable-passkeys`: Set to `"false"` (or `.enablePasskeys = false`) to disable passkey probing and UI for email-only flows (defaults to `true`).
+- `resend-cooldown`: Cooldown in seconds before the **Resend link** button is re-enabled (property: `.resendCooldownSeconds`, defaults to `30`).
+- `extra-email-payload`: Optional JSON string attribute or object property merged into the `POST /email/start` request body (e.g. `{"plan":"pro"}`).
+
+Slots:
+
+- `header`: Content rendered above banners and the sign-in form.
+- `footer`: Content rendered below the form or confirmation controls.
+
+Events (all bubble and cross shadow DOM boundaries):
+
+- `email-start`: `{ email, isResend }`
+- `email-sent`: `{ email, isResend, response }`
+- `passkey-verified`: `{ response, conditionalUI }` (cancelable via `event.preventDefault()` to handle navigation yourself)
+- `passkey-created`: `{ response, userId }`
+- `auth-error`: `{ action, error, message, conditionalUI? }`
 
 Using a CDN:
 

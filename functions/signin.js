@@ -44,6 +44,7 @@ function renderHead(d) {
 
   return html`
     <link rel="modulepreload" href="/components/sign-in.js" />
+    <link rel="modulepreload" href="/components/sign-in-helpers.js" />
     <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/@simplewebauthn/browser@13/+esm" />
     <link rel="modulepreload" href="https://cdn.jsdelivr.net/gh/treeder/material@2.11/text/text-field.js" />
     <link rel="modulepreload" href="https://cdn.jsdelivr.net/gh/treeder/api@1/api.js" />

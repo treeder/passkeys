@@ -1,3 +1,7 @@
-import { startRegistration, startAuthentication } from 'https://cdn.jsdelivr.net/npm/@simplewebauthn/browser@13/+esm'
+import {
+  startRegistration,
+  startAuthentication,
+  WebAuthnAbortService,
+} from 'https://cdn.jsdelivr.net/npm/@simplewebauthn/browser@13/+esm'
 
-export { startRegistration, startAuthentication }
+export { startRegistration, startAuthentication, WebAuthnAbortService }
