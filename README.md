@@ -34,11 +34,11 @@ Then create a `Passkeys` object to handle everything for you:
 
 ```js
 let passkeys = new Passkeys({
-  appName: 'Passkeys demo', // the name of your app
+  appName: 'Passkeys demo', // (optional) the name of your app; defaults to the baseURL hostname
   baseURL: `${hostURL(c)}/auth`, // base URL of your app including path up to the endpoints below
   afterEmailVerifyURL: `${hostURL(c)}/signin`, // URL to redirect to after email verification
   kv: c.env.KV, // a key value store with 2 functions: `put(key, value)` and `get(key)`
-  mailer: globals.mailer, // a mailer with a send function: `send({to: "email", subject: "subject", body: "body"})`
+  mailer: globals.mailer, // a mailer with a send function: `send({to: "email", subject: "subject", body: "html body", text: "plain text body"})` (`text` is optional)
   logger: c.data.logger, // (optional) a logger with a log function: `log(message)`
   domainLevels: 2, // (optional) number of domain levels to use for cookies and rpID, default is full domain. Use 2 for root domain, eg: passkeys.com, Use 3 for a subdomain, eg: auth.passkeys.com, and so on. Use the same level for your cookies too (all cookie functions in this library will use this).
 })

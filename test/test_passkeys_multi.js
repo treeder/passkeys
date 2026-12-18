@@ -654,6 +654,144 @@ async function runTests() {
     console.log('✔ Test 15 passed: SSR guards, deleteCookies, and client component regressions verified')
   }
 
+  // --- Test 16: emailStart sends branded HTML + plain-text email with escaped appName and hostname fallback ---
+  {
+    // 16a: Configured appName with HTML-sensitive characters is escaped in HTML body and preserved in subject/text
+    const sent = []
+    const kv = new MockKV()
+    const passkeys = new Passkeys({
+      kv,
+      appName: '  Acme <Auth> & "Passkeys" \'Demo\'  ',
+      baseURL: 'https://auth.acme.test/v2/auth',
+      mailer: {
+        async send(payload) {
+          sent.push(payload)
+        },
+      },
+      logger: { log: () => {} },
+    })
+
+    const res = await passkeys.emailStart({
+      request: new Request('https://auth.acme.test/v2/auth/email/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'Alice@Example.com' }),
+      }),
+      data: {},
+    })
+    assert.strictEqual(res.status, 200)
+    const json = await res.json()
+    assert.strictEqual(json.message, 'Check your email to continue.')
+    assert.strictEqual(sent.length, 1)
+
+    const mail = sent[0]
+    assert.strictEqual(mail.to, 'alice@example.com')
+    assert.strictEqual(mail.subject, 'Sign in to Acme <Auth> & "Passkeys" \'Demo\'')
+    assert(
+      mail.body.includes('Acme &lt;Auth&gt; &amp; &quot;Passkeys&quot; &#39;Demo&#39;'),
+      'HTML body should escape HTML characters in appName',
+    )
+    assert(!mail.body.includes('<Auth>'), 'HTML body must not contain unescaped angle brackets from appName')
+    assert(mail.body.includes('expires in 1 hour'), 'HTML body should mention 1-hour expiry')
+    assert(mail.body.includes('only be used once'), 'HTML body should mention single-use notice')
+    assert(mail.body.includes('safely ignore'), 'HTML body should include ignore-if-unexpected note')
+
+    const urlMatch = mail.text.match(/https:\/\/auth\.acme\.test\/v2\/auth\/email\/verify\?token=[^\s]+/)
+    assert(urlMatch, 'plain-text email should include the full verification URL')
+    const verifyUrl = urlMatch[0]
+    assert(mail.body.includes(`href="${verifyUrl}"`), 'HTML body should include CTA/fallback href with verify URL')
+    assert(mail.body.includes(`>${verifyUrl}</a>`), 'HTML body should include copyable URL text')
+    assert(mail.text.includes('Sign in to Acme <Auth> & "Passkeys" \'Demo\''), 'plain text should include appName')
+    assert(mail.text.includes('expires in 1 hour'), 'plain text should mention 1-hour expiry')
+    assert(mail.text.includes('only be used once'), 'plain text should mention single-use notice')
+    assert(mail.text.includes('safely ignore'), 'plain text should include ignore-if-unexpected note')
+
+    // 16b: Omitted or whitespace-only appName falls back to baseURL hostname in emailStart and new() rpName
+    const sentFallback = []
+    const kvFallback = new MockKV()
+    await kvFallback.put('session-fallback-sess', JSON.stringify({ userId: 'u-fb', email: 'fb@example.com' }))
+    const fallbackPasskeys = new Passkeys({
+      kv: kvFallback,
+      appName: '   ',
+      baseURL: 'https://login.example.org:8443/auth',
+      mailer: {
+        async send(payload) {
+          sentFallback.push(payload)
+        },
+      },
+      logger: { log: () => {} },
+    })
+
+    await fallbackPasskeys.emailStart({
+      request: new Request('https://login.example.org/auth/email/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'fb@example.com' }),
+      }),
+      data: {},
+    })
+    assert.strictEqual(sentFallback.length, 1)
+    assert.strictEqual(sentFallback[0].subject, 'Sign in to login.example.org')
+    assert(sentFallback[0].body.includes('Sign in to login.example.org'))
+    assert(sentFallback[0].text.includes('Sign in to login.example.org'))
+
+    const newFallbackRes = await fallbackPasskeys.new({
+      request: new Request('https://login.example.org/auth/passkeys/new', {
+        method: 'POST',
+        headers: { cookie: 'session=fallback-sess' },
+      }),
+      data: {},
+      env: {},
+    })
+    assert.strictEqual(newFallbackRes.status, 200)
+    const newFallbackData = await newFallbackRes.json()
+    assert.strictEqual(newFallbackData.rp.name, 'login.example.org', 'new() should fall back rpName to baseURL host')
+
+    // 16c: Relative baseURL without host falls back to 'your account' without throwing
+    const sentRelative = []
+    const kvRelative = new MockKV()
+    await kvRelative.put('session-rel-sess', JSON.stringify({ userId: 'u-rel', email: 'rel@example.com' }))
+    const relativePasskeys = new Passkeys({
+      kv: kvRelative,
+      baseURL: '/v2/auth',
+      mailer: {
+        async send(payload) {
+          sentRelative.push(payload)
+        },
+      },
+      logger: { log: () => {} },
+    })
+
+    await relativePasskeys.emailStart({
+      request: new Request('https://example.com/v2/auth/email/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'rel@example.com' }),
+      }),
+      data: {},
+    })
+    assert.strictEqual(sentRelative.length, 1)
+    assert.strictEqual(sentRelative[0].subject, 'Sign in to your account')
+    assert(sentRelative[0].body.includes('Sign in to your account'))
+    assert(sentRelative[0].text.includes('Sign in to your account'))
+
+    const newRelRes = await relativePasskeys.new({
+      request: new Request('https://example.com/v2/auth/passkeys/new', {
+        method: 'POST',
+        headers: { cookie: 'session=rel-sess' },
+      }),
+      data: {},
+      env: {},
+    })
+    assert.strictEqual(newRelRes.status, 200)
+    const newRelData = await newRelRes.json()
+    assert.strictEqual(newRelData.rp.name, 'your account', 'relative baseURL should fall back rpName to your account')
+
+    console.log(
+      '✔ Test 16 passed: emailStart sends branded escaped HTML+text email and derives safe appName/rpName fallbacks',
+    )
+  }
+
   console.log('\nAll multi-passkey unit tests passed successfully!')
 }
 

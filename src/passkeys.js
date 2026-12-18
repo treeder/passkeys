@@ -14,6 +14,72 @@ import { APIError } from 'api'
 
 const PASSKEY_CHALLENGE_PREFIX = 'auth-challenge-'
 const PASSKEY_CHALLENGE_TTL = 300
+const DEFAULT_APP_NAME = 'your account'
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function resolveAppName(appName, baseURL) {
+  if (typeof appName === 'string' && appName.trim()) {
+    return appName.trim()
+  }
+  if (typeof baseURL === 'string' && baseURL.trim()) {
+    try {
+      const parsed = new URL(baseURL)
+      if (parsed.hostname) {
+        return parsed.hostname
+      }
+    } catch {}
+  }
+  return DEFAULT_APP_NAME
+}
+
+function buildMagicLinkEmail({ appName, url }) {
+  const safeAppName = escapeHtml(appName)
+  const safeUrl = escapeHtml(url)
+  const subject = `Sign in to ${appName}`
+  const body = `<!doctype html>
+<html>
+  <body style="margin:0;padding:24px;background-color:#f6f8fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1f2328;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;margin:0 auto;background-color:#ffffff;border:1px solid #d0d7de;border-radius:12px;overflow:hidden;">
+      <tr>
+        <td style="padding:32px 28px;">
+          <h1 style="margin:0 0 12px;font-size:22px;line-height:1.3;color:#1f2328;">Sign in to ${safeAppName}</h1>
+          <p style="margin:0 0 24px;font-size:15px;line-height:1.5;color:#424a53;">Click the button below to finish signing in to ${safeAppName}.</p>
+          <p style="margin:0 0 24px;">
+            <a href="${safeUrl}" style="display:inline-block;padding:12px 22px;background-color:#1a73e8;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;border-radius:8px;">Sign in to ${safeAppName}</a>
+          </p>
+          <p style="margin:0 0 16px;font-size:14px;line-height:1.5;color:#424a53;">This sign-in link expires in 1 hour and can only be used once.</p>
+          <p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#57606a;">If the button doesn&#39;t work, copy and paste this link into your browser:</p>
+          <p style="margin:0 0 24px;font-size:13px;line-height:1.5;word-break:break-all;">
+            <a href="${safeUrl}" style="color:#1a73e8;text-decoration:underline;">${safeUrl}</a>
+          </p>
+          <hr style="border:none;border-top:1px solid #d8dee4;margin:20px 0;" />
+          <p style="margin:0;font-size:12px;line-height:1.5;color:#57606a;">If you didn&#39;t request this email, you can safely ignore it.</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`
+  const text = [
+    `Sign in to ${appName}`,
+    '',
+    `Use the link below to sign in to ${appName}:`,
+    url,
+    '',
+    'This sign-in link expires in 1 hour and can only be used once.',
+    '',
+    "If you didn't request this email, you can safely ignore it.",
+  ].join('\n')
+
+  return { subject, body, text }
+}
 
 function getStoredCredentialId(record) {
   if (!record || typeof record !== 'object') return null
@@ -47,11 +113,11 @@ function matchesAuthenticatedUserId(providedUserId, authUserId) {
 
 /**
  * @typedef {Object} PasskeysOptions
- * @property {String} [appName] - the name of your app
+ * @property {String} [appName] - the name of your app (defaults to the baseURL hostname)
  * @property {String} baseURL - the base URL of the app / API used for passkey workflows
  * @property {String} [afterEmailVerifyURL] - the URL to redirect to after email verification
  * @property {Object} kv - a key value store object with put() and get() methods.
- * @property {Object} [mailer] - an object with a send() method
+ * @property {Object} [mailer] - an object with a send({ to, subject, body, text }) method
  * @property {Object} [logger] - a logger object with a log() method
  * @property {Number} [domainLevels] - number of domain levels to use for cookies and rpID, default is full domain
  * @property {Function} [emailStart]
@@ -72,6 +138,10 @@ export class Passkeys {
     if (!this.opts.logger) {
       this.opts.logger = new ConsoleLogger()
     }
+  }
+
+  getAppName() {
+    return resolveAppName(this.opts.appName, this.opts.baseURL)
   }
 
   c2(c) {
@@ -115,13 +185,17 @@ export class Passkeys {
     )
 
     let url = `${this.opts.baseURL}/email/verify?token=${token}`
-    let ebody = `<a href="${url}">Click here to sign in</a>`
     this.opts.logger.log('auth link:', url) // get the link from the console
     if (this.opts.mailer) {
+      const { subject, body, text } = buildMagicLinkEmail({
+        appName: this.getAppName(),
+        url,
+      })
       await this.opts.mailer.send({
         to: input.email,
-        subject: `Sign in to ${this.opts.appName || 'my app'}`,
-        body: ebody,
+        subject,
+        body,
+        text,
       })
       return Response.json({ message: 'Check your email to continue.' })
     } else if (this.opts.emailSend) {
@@ -226,7 +300,7 @@ export class Passkeys {
         : []
 
     let options = {
-      rpName: this.opts.appName,
+      rpName: this.getAppName(),
       rpID: cookieDomain(this.c2(c), this.opts.domainLevels),
       userID: isoUint8Array.fromUTF8String(userId),
       userName: emailOrId || 'user',
