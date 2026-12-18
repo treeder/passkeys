@@ -66,6 +66,30 @@ async function runSignInComponentTests() {
     assert(abortMsg.toLowerCase().includes('canceled or timed out'), 'AbortError should map to friendly copy')
     const notAllowedMsg = formatPasskeyError({ name: 'NotAllowedError', message: 'raw DOMException' })
     assert(notAllowedMsg.toLowerCase().includes('canceled or timed out'), 'NotAllowedError should map to friendly copy')
+    assert.strictEqual(
+      formatPasskeyError(
+        { name: 'AbortError', message: 'raw browser abort' },
+        'Failed to create passkey. Please try again.',
+        'Passkey creation was canceled or timed out. Please try again.',
+      ),
+      'Passkey creation was canceled or timed out. Please try again.',
+    )
+    assert.strictEqual(
+      formatPasskeyError(
+        { name: 'NotAllowedError', message: 'raw DOMException' },
+        'Failed to create passkey. Please try again.',
+        'Passkey creation was canceled or timed out. Please try again.',
+      ),
+      'Passkey creation was canceled or timed out. Please try again.',
+    )
+    assert.strictEqual(
+      formatPasskeyError(
+        {},
+        'Failed to create passkey. Please try again.',
+        'Passkey creation was canceled or timed out. Please try again.',
+      ),
+      'Failed to create passkey. Please try again.',
+    )
     assert.strictEqual(formatPasskeyError({ data: { error: { message: 'Passkey not found' } } }), 'Passkey not found')
     console.log('✔ Sign-In Test 3 passed: error extraction and friendly passkey cancel messages')
   }
