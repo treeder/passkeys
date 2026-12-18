@@ -75,6 +75,13 @@ export class SignIn extends LitElement {
         width: 100%;
       }
 
+      .confirmation-hint {
+        margin-top: 8px;
+        font-size: 0.85rem;
+        line-height: 1.45;
+        opacity: 0.9;
+      }
+
       .verify-link {
         display: inline-block;
         margin-top: 12px;
@@ -352,12 +359,16 @@ export class SignIn extends LitElement {
             ${
               isEmailConfirmation
                 ? html`<div style="margin-top: 8px;">
-                    ${
-                      this._statusMessage
-                        ? this._statusMessage
-                        : html`Sent to <strong>${this._submittedEmail}</strong>.`
-                    }
-                  </div>`
+                      ${
+                        this._statusMessage
+                          ? this._statusMessage
+                          : html`Sent to <strong>${this._submittedEmail}</strong>.`
+                      }
+                    </div>
+                    <div class="confirmation-hint">
+                      This link expires in 1 hour and can only be used once. If you don't see the email, check your spam
+                      folder.
+                    </div>`
                 : nothing
             }
             ${successLink ? html`<div><a class="verify-link" href="${successLink}">Click to verify</a></div>` : nothing}
