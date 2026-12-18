@@ -3,7 +3,7 @@ import 'material/buttons/button.js'
 import 'material/text/text-field.js'
 import { api } from 'api'
 import state from 'state'
-import { startRegistration, startAuthentication, WebAuthnAbortService } from '../js/auth.js'
+import { startRegistration, startAuthentication, WebAuthnAbortService } from '@simplewebauthn/browser'
 import { styles as sharedStyles } from '../css/styles.js'
 import { signOut } from '../js/signout.js'
 import {
@@ -185,6 +185,18 @@ export class SignIn extends LitElement {
       }
     }
 
+    if (this.enablePasskeys) {
+      if (typeof window.__passkeysStartup?.capable === 'boolean') {
+        this.capable = window.__passkeysStartup.capable
+      }
+      if (typeof window.__passkeysStartup?.conditionalMediationAvailable === 'boolean') {
+        this.conditionalMediationAvailable = window.__passkeysStartup.conditionalMediationAvailable
+      }
+    }
+    if (this.dataset.hasPasskey === 'true' || this.dataset.hasPasskey === 'false') {
+      this.hasPasskey = this.dataset.hasPasskey === 'true'
+    }
+
     this.checkCapabilities()
   }
 
@@ -244,7 +256,28 @@ export class SignIn extends LitElement {
       return
     }
 
-    if (typeof window !== 'undefined' && window.PublicKeyCredential) {
+    const startup = typeof window !== 'undefined' ? window.__passkeysStartup : null
+    const hasStartupCapable = typeof startup?.capable === 'boolean' || Boolean(startup?.capablePromise)
+    const hasStartupConditional =
+      typeof startup?.conditionalMediationAvailable === 'boolean' || Boolean(startup?.conditionalMediationPromise)
+
+    if (hasStartupCapable && hasStartupConditional) {
+      const [capable, conditionalMediationAvailable] = await Promise.all([
+        typeof startup.capable === 'boolean'
+          ? startup.capable
+          : Promise.resolve(startup.capablePromise)
+              .then(Boolean)
+              .catch(() => false),
+        typeof startup.conditionalMediationAvailable === 'boolean'
+          ? startup.conditionalMediationAvailable
+          : Promise.resolve(startup.conditionalMediationPromise)
+              .then(Boolean)
+              .catch(() => false),
+      ])
+      if (!this._connected || !this.enablePasskeys) return
+      this.capable = capable
+      this.conditionalMediationAvailable = conditionalMediationAvailable
+    } else if (typeof window !== 'undefined' && window.PublicKeyCredential) {
       const capabilities = await detectPasskeyCapabilities(window.PublicKeyCredential)
       if (!this._connected || !this.enablePasskeys) return
       this.capable = capabilities.capable
@@ -263,6 +296,11 @@ export class SignIn extends LitElement {
     }
 
     if (!this.capable) return
+
+    if (this.dataset.hasPasskey === 'true' || this.dataset.hasPasskey === 'false') {
+      this.hasPasskey = this.dataset.hasPasskey === 'true'
+      return
+    }
 
     // see if we have a passkey
     try {
@@ -659,6 +697,19 @@ export class SignIn extends LitElement {
     return true
   }
 
+  async _fetchPasskeyChallenge() {
+    const startup = typeof window !== 'undefined' ? window.__passkeysStartup : null
+    if (startup?.challengePromise && startup.baseURL === this.baseURL) {
+      const prefetchedChallenge = startup.challengePromise
+      startup.challengePromise = null
+      return prefetchedChallenge
+    }
+    return api(`${this.baseURL}/passkeys/start`, {
+      method: 'POST',
+      body: {},
+    })
+  }
+
   async signin2(conditionalUI = false) {
     if (conditionalUI) {
       return this._signinConditional()
@@ -672,10 +723,7 @@ export class SignIn extends LitElement {
     this._passkeyBusy = true
     let verified = false
     try {
-      const challenge = await api(`${this.baseURL}/passkeys/start`, {
-        method: 'POST',
-        body: {},
-      })
+      const challenge = await this._fetchPasskeyChallenge()
       if (!this._connected) return
 
       const cred = await startAuthentication({
@@ -721,11 +769,7 @@ export class SignIn extends LitElement {
     let probeResult
     try {
       probeResult = await runConditionalPasskeyProbe({
-        getChallenge: () =>
-          api(`${this.baseURL}/passkeys/start`, {
-            method: 'POST',
-            body: {},
-          }),
+        getChallenge: () => this._fetchPasskeyChallenge(),
         authenticate: (challenge) =>
           startAuthentication({
             optionsJSON: challenge,
