@@ -103,18 +103,24 @@ export class Passkeys {
 
     let token = nanoid(30)
 
+    let afterLoginHref = input.afterLoginHref || input.redir || input.redirect
     let r = await this.opts.kv.put(
       `email-token-${token}`,
       JSON.stringify({
         token,
         email: input.email,
         userId: userId,
-        afterLoginHref: input.afterLoginHref || input.redir || input.redirect,
+        afterLoginHref,
       }),
       { expirationTtl: 60 * 60 },
     )
 
-    let url = `${this.opts.baseURL}/email/verify?token=${token}`
+    let verifyURL = new URL(`${this.opts.baseURL}/email/verify`)
+    verifyURL.searchParams.set('token', token)
+    if (afterLoginHref) {
+      verifyURL.searchParams.set('afterLoginHref', afterLoginHref)
+    }
+    let url = verifyURL.toString()
     let ebody = `<a href="${url}">Click here to sign in</a>`
     this.opts.logger.log('auth link:', url) // get the link from the console
     if (this.opts.mailer) {
@@ -142,7 +148,26 @@ export class Passkeys {
     let token = searchParams.get('token')
     // we're checking if this token exists in the kv store, if so, then it's verified
     let r = await this.opts.kv.get(`email-token-${token}`)
-    if (!r) throw new APIError('auth token not found, please try signing in again', { status: 401 })
+    if (!r) {
+      const accept = (c.request.headers.get('accept') || '').toLowerCase()
+      if (accept.includes('text/html')) {
+        const signinURL = new URL(`${hostURL(c)}/signin`)
+        signinURL.searchParams.set('error', 'expired_link')
+        const afterLoginHref =
+          searchParams.get('redir') || searchParams.get('redirect') || searchParams.get('afterLoginHref')
+        if (afterLoginHref) {
+          signinURL.searchParams.set('afterLoginHref', afterLoginHref)
+        }
+        return new Response('Link expired', {
+          status: 302,
+          headers: {
+            Location: signinURL.toString(),
+            'Cache-Control': 'private, no-store',
+          },
+        })
+      }
+      throw new APIError('auth token not found, please try signing in again', { status: 401 })
+    }
     let rr = JSON.parse(r)
     if (typeof this.opts.kv.delete === 'function') {
       try {
