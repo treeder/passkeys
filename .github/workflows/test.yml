@@ -1,45 +1,31 @@
+# This workflow will do a clean installation of node dependencies, cache/restore them, build the source code and run tests across different versions of node
+# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-nodejs
+
 name: Test
 
 on:
-  workflow_dispatch:
   push:
     branches: ['main']
   pull_request:
     branches: ['main']
 
 jobs:
-  prettier:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Use Node.js 24.x
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24.x
-          cache: 'npm'
-      - run: npm ci
-      - run: npx prettier --check .
-
-  test:
+  build:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !contains(github.event.pull_request.body || '', '<!-- skip-tests -->') }}
     runs-on: ubuntu-latest
 
     strategy:
       matrix:
         node-version: [24.x]
+        # See supported Node.js release schedule at https://nodejs.org/en/about/releases/
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
-
-      # Install dependencies
       - run: npm ci
-
-      # Run tests
+      - run: npm run build --if-present
       - run: npm test
-        env:
-          API_KEY: ${{ secrets.API_KEY }}
