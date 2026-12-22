@@ -224,14 +224,18 @@ export class SignIn extends LitElement {
     }
   }
 
-  _rearmConditionalIfEligible() {
-    if (
+  _isConditionalEligible() {
+    return Boolean(
       this._connected &&
       this.enablePasskeys &&
       this.conditionalMediationAvailable &&
       !this.success &&
-      !this.isLoggedIn()
-    ) {
+      !this.isLoggedIn(),
+    )
+  }
+
+  _rearmConditionalIfEligible() {
+    if (this._isConditionalEligible()) {
       this._conditionalProbeStarted = true
       this._signinConditional()
     }
@@ -287,6 +291,14 @@ export class SignIn extends LitElement {
     })
     this.dispatchEvent(event)
     return event
+  }
+
+  _reportAuthError(action, error, message, { includeCause = true, log = false, ...detail } = {}) {
+    if (log) {
+      console.error(error)
+    }
+    this.error = includeCause ? { message, cause: error } : { message }
+    this._emit('auth-error', { action, error, message, ...detail })
   }
 
   _startCooldown() {
@@ -530,6 +542,44 @@ export class SignIn extends LitElement {
     }
   }
 
+  async _sendEmailLink(email, { isResend = false } = {}) {
+    const busyProp = isResend ? '_resending' : '_submitting'
+    const isStale = () => !this._connected || (isResend && this._submittedEmail !== email)
+    const fallbackError = isResend
+      ? 'Unable to resend the sign-in link. Please try again.'
+      : 'Failed to send sign-in link. Please try again.'
+
+    this.error = null
+    this._statusMessage = ''
+    this[busyProp] = true
+    try {
+      this._emit('email-start', { email, isResend })
+      const body = this._buildEmailBody(email)
+      const r = await api(`${this.baseURL}/email/start`, {
+        method: 'POST',
+        body,
+      })
+      if (isStale()) return
+      if (!isResend) {
+        this._cancelConditionalProbe()
+        this._submittedEmail = email
+        this._emailValue = email
+      }
+      this.success = r
+      if (isResend) {
+        this._statusMessage = `We sent a new sign-in link to ${email}.`
+      }
+      this._startCooldown()
+      this._emit('email-sent', { email, isResend, response: r })
+    } catch (err) {
+      if (isStale()) return
+      const message = extractErrorMessage(err, fallbackError)
+      this._reportAuthError('email', err, message, { log: true })
+    } finally {
+      this[busyProp] = false
+    }
+  }
+
   async emailStart(e) {
     if (e && typeof e.preventDefault === 'function') {
       e.preventDefault()
@@ -548,63 +598,14 @@ export class SignIn extends LitElement {
       return
     }
 
-    this.error = null
-    this._statusMessage = ''
-    this._submitting = true
-    try {
-      this._emit('email-start', { email, isResend: false })
-      let body = this._buildEmailBody(email)
-      let r = await api(`${this.baseURL}/email/start`, {
-        method: 'POST',
-        body,
-      })
-      if (!this._connected) return
-      this._cancelConditionalProbe()
-      this._submittedEmail = email
-      this._emailValue = email
-      this.success = r
-      this._startCooldown()
-      this._emit('email-sent', { email, isResend: false, response: r })
-    } catch (err) {
-      if (!this._connected) return
-      const message = extractErrorMessage(err, 'Failed to send sign-in link. Please try again.')
-      console.error(err)
-      this.error = { message, cause: err }
-      this._emit('auth-error', { action: 'email', error: err, message })
-    } finally {
-      this._submitting = false
-    }
+    await this._sendEmailLink(email, { isResend: false })
   }
 
   async _handleResend() {
     if (this._resending || this._cooldownRemaining > 0 || !this._submittedEmail) {
       return
     }
-    const email = this._submittedEmail
-    this.error = null
-    this._statusMessage = ''
-    this._resending = true
-    try {
-      this._emit('email-start', { email, isResend: true })
-      const body = this._buildEmailBody(email)
-      const r = await api(`${this.baseURL}/email/start`, {
-        method: 'POST',
-        body,
-      })
-      if (!this._connected || this._submittedEmail !== email) return
-      this.success = r
-      this._statusMessage = `We sent a new sign-in link to ${email}.`
-      this._startCooldown()
-      this._emit('email-sent', { email, isResend: true, response: r })
-    } catch (err) {
-      if (!this._connected || this._submittedEmail !== email) return
-      const message = extractErrorMessage(err, 'Unable to resend the sign-in link. Please try again.')
-      console.error(err)
-      this.error = { message, cause: err }
-      this._emit('auth-error', { action: 'email', error: err, message })
-    } finally {
-      this._resending = false
-    }
+    await this._sendEmailLink(this._submittedEmail, { isResend: true })
   }
 
   async _handleChangeEmail() {
@@ -646,8 +647,7 @@ export class SignIn extends LitElement {
     if (!this._connected) return false
     if (!r?.verified) {
       const message = 'Passkey verification failed. Please try again or sign in with email instead.'
-      this.error = { message }
-      this._emit('auth-error', { action: 'passkey', error: r, message, conditionalUI })
+      this._reportAuthError('passkey', r, message, { includeCause: false, conditionalUI })
       return false
     }
     this._submittedEmail = ''
@@ -659,38 +659,17 @@ export class SignIn extends LitElement {
     return true
   }
 
-  async signin2(conditionalUI = false) {
-    if (conditionalUI) {
-      return this._signinConditional()
-    }
-    if (this._passkeyBusy || this._submitting) {
-      return
-    }
-    this._cancelConditionalProbe()
+  async _runPasskeyAuth(run, { conditionalUI = false, logError = false } = {}) {
     this.error = null
     this._statusMessage = ''
     this._passkeyBusy = true
     let verified = false
     try {
-      const challenge = await api(`${this.baseURL}/passkeys/start`, {
-        method: 'POST',
-        body: {},
-      })
-      if (!this._connected) return
-
-      const cred = await startAuthentication({
-        optionsJSON: challenge,
-        useBrowserAutofill: false,
-        verifyBrowserAutofillInput: false,
-      })
-      if (!this._connected) return
-
-      verified = await this._verifyPasskeyCredential(cred, { conditionalUI: false })
+      verified = Boolean(await run())
     } catch (e) {
       if (!this._connected) return
       const message = formatPasskeyError(e)
-      this.error = { message, cause: e }
-      this._emit('auth-error', { action: 'passkey', error: e, message, conditionalUI: false })
+      this._reportAuthError('passkey', e, message, { log: logError, conditionalUI })
     } finally {
       this._passkeyBusy = false
     }
@@ -699,14 +678,37 @@ export class SignIn extends LitElement {
     }
   }
 
+  async signin2(conditionalUI = false) {
+    if (conditionalUI) {
+      return this._signinConditional()
+    }
+    if (this._passkeyBusy || this._submitting) {
+      return
+    }
+    this._cancelConditionalProbe()
+    await this._runPasskeyAuth(
+      async () => {
+        const challenge = await api(`${this.baseURL}/passkeys/start`, {
+          method: 'POST',
+          body: {},
+        })
+        if (!this._connected) return false
+
+        const cred = await startAuthentication({
+          optionsJSON: challenge,
+          useBrowserAutofill: false,
+          verifyBrowserAutofillInput: false,
+        })
+        if (!this._connected) return false
+
+        return this._verifyPasskeyCredential(cred, { conditionalUI: false })
+      },
+      { conditionalUI: false, logError: false },
+    )
+  }
+
   async _signinConditional() {
-    if (
-      !this._connected ||
-      !this.enablePasskeys ||
-      !this.conditionalMediationAvailable ||
-      this.success ||
-      this.isLoggedIn()
-    ) {
+    if (!this._isConditionalEligible()) {
       return
     }
     const probeId = ++this._conditionalProbeId
@@ -750,24 +752,10 @@ export class SignIn extends LitElement {
       return
     }
 
-    this.error = null
-    this._statusMessage = ''
-    this._passkeyBusy = true
-    let verified = false
-    try {
-      verified = await this._verifyPasskeyCredential(probeResult.credential, { conditionalUI: true })
-    } catch (e) {
-      if (!this._connected) return
-      const message = formatPasskeyError(e)
-      console.error(e)
-      this.error = { message, cause: e }
-      this._emit('auth-error', { action: 'passkey', error: e, message, conditionalUI: true })
-    } finally {
-      this._passkeyBusy = false
-    }
-    if (!verified) {
-      this._rearmConditionalIfEligible()
-    }
+    await this._runPasskeyAuth(() => this._verifyPasskeyCredential(probeResult.credential, { conditionalUI: true }), {
+      conditionalUI: true,
+      logError: true,
+    })
   }
 
   async createPasskey() {
@@ -799,8 +787,7 @@ export class SignIn extends LitElement {
       if (!this._connected) return
       if (!r?.verified) {
         const message = 'Passkey verification failed. Please try again.'
-        this.error = { message }
-        this._emit('auth-error', { action: 'create-passkey', error: r, message })
+        this._reportAuthError('create-passkey', r, message, { includeCause: false })
       } else {
         this._submittedEmail = ''
         this.success = {
@@ -812,12 +799,12 @@ export class SignIn extends LitElement {
       }
     } catch (err) {
       if (!this._connected) return
-      const message =
-        err?.name === 'AbortError' || err?.name === 'NotAllowedError'
-          ? 'Passkey creation was canceled or timed out. Please try again.'
-          : extractErrorMessage(err, 'Failed to create passkey. Please try again.')
-      this.error = { message, cause: err }
-      this._emit('auth-error', { action: 'create-passkey', error: err, message })
+      const message = formatPasskeyError(
+        err,
+        'Failed to create passkey. Please try again.',
+        'Passkey creation was canceled or timed out. Please try again.',
+      )
+      this._reportAuthError('create-passkey', err, message)
     } finally {
       this._passkeyBusy = false
     }
