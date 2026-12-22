@@ -419,6 +419,19 @@ export class SignIn extends LitElement {
                   </div>
                 `
           }
+          <div style="width: 100%;">
+            <md-text-field
+              color="filled"
+              label="Passkey name (optional)"
+              placeholder="Work laptop"
+              id="passkey-name"
+              ?disabled=${this._passkeyBusy}
+              @keyup=${(e) => {
+                if (e.key === 'Enter' && !e.isComposing) {
+                  this.createPasskey()
+                }
+              }}></md-text-field>
+          </div>
           <div>
             <md-button
               color="filled"
@@ -789,12 +802,18 @@ export class SignIn extends LitElement {
       })
       if (!this._connected) return
 
+      const nameField = this.renderRoot?.getElementById('passkey-name')
+      const customName = nameField?.value ? nameField.value.trim() : ''
+      const body = {
+        credential: attResp,
+        userId: userId,
+      }
+      if (customName) {
+        body.name = customName
+      }
       const r = await api(`${this.baseURL}/passkeys/create`, {
         method: 'POST',
-        body: {
-          credential: attResp,
-          userId: userId,
-        },
+        body,
       })
       if (!this._connected) return
       if (!r?.verified) {
