@@ -11,7 +11,6 @@ import {
   parseBooleanAttr,
   parseExtraPayload,
   extractErrorMessage,
-  formatPasskeyError,
   shouldIgnoreConditionalError,
   runConditionalPasskeyProbe,
   normalizeCooldownSeconds,
@@ -81,6 +80,44 @@ export class SignIn extends LitElement {
         color: inherit;
         font-weight: 600;
       }
+      .recovery-banner {
+        background-color: #fffbeb;
+        border: 1px solid #fde68a;
+        border-radius: 6px;
+        padding: 10px 12px;
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        font-size: 12px;
+        line-height: 1.375;
+        color: #1f2937;
+      }
+      .recovery-banner-icon {
+        width: 16px;
+        height: 16px;
+        color: #d97706;
+        flex-shrink: 0;
+        margin-top: 1px;
+      }
+      .recovery-banner-text {
+        margin: 0;
+        flex: 1;
+        color: #1f2937;
+      }
+      .recovery-banner-dismiss {
+        background: transparent;
+        border: 0;
+        color: #6b7280;
+        cursor: pointer;
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 1;
+        padding: 0 4px;
+        margin: -2px -4px 0 0;
+      }
+      .recovery-banner-dismiss:hover {
+        color: #1f2937;
+      }
     `,
   ]
 
@@ -117,6 +154,7 @@ export class SignIn extends LitElement {
     conditionalMediationAvailable: { type: Boolean },
     hasPasskey: { type: Boolean },
     error: { type: Object },
+    recoveryNotice: { type: String },
     success: { type: Object },
 
     _emailValue: { type: String, state: true },
@@ -148,7 +186,9 @@ export class SignIn extends LitElement {
     this.conditionalMediationAvailable = false
     this.hasPasskey = false
     this.error = null
+    this.recoveryNotice = null
     this.success = null
+    this._focusEmail = false
 
     this._emailValue = ''
     this._submittedEmail = ''
@@ -185,7 +225,40 @@ export class SignIn extends LitElement {
       }
     }
 
+    if (typeof window !== 'undefined' && window.location) {
+      const params = new URLSearchParams(window.location.search)
+      const afterLoginHref = params.get('afterLoginHref')
+      if (afterLoginHref && afterLoginHref.startsWith('/') && !afterLoginHref.startsWith('//')) {
+        this.afterLoginHref = afterLoginHref
+      }
+      if (params.get('error') === 'expired_link') {
+        this.recoveryNotice = 'This sign-in link has expired or was already used. Enter your email to get a new link.'
+        this._focusEmail = true
+        if (window.history && typeof window.history.replaceState === 'function') {
+          const url = new URL(window.location.href)
+          url.searchParams.delete('error')
+          const cleanSearch = url.searchParams.toString()
+          const nextUrl = `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${url.hash}`
+          window.history.replaceState({}, '', nextUrl)
+        }
+      }
+    }
+
     this.checkCapabilities()
+  }
+
+  firstUpdated() {
+    if (this._focusEmail) {
+      this._focusEmail = false
+      const emailEl = this.renderRoot.getElementById('email')
+      if (emailEl) {
+        emailEl.focus()
+        const innerInput = emailEl.shadowRoot?.querySelector('input')
+        if (innerInput && typeof innerInput.focus === 'function') {
+          innerInput.focus()
+        }
+      }
+    }
   }
 
   disconnectedCallback() {
@@ -222,6 +295,10 @@ export class SignIn extends LitElement {
         WebAuthnAbortService.cancelCeremony()
       }
     }
+  }
+
+  dismissRecoveryNotice() {
+    this.recoveryNotice = null
   }
 
   _rearmConditionalIfEligible() {
@@ -434,12 +511,39 @@ export class SignIn extends LitElement {
       `
     }
 
+    const notice = this.recoveryNotice
+      ? html`
+          <div class="recovery-banner" role="alert">
+            <svg
+              aria-hidden="true"
+              class="recovery-banner-icon"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              viewBox="0 0 24 24">
+              <path
+                d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
+                stroke-linecap="round"
+                stroke-linejoin="round"></path>
+            </svg>
+            <p class="recovery-banner-text">${this.recoveryNotice}</p>
+            <button
+              type="button"
+              class="recovery-banner-dismiss"
+              aria-label="Dismiss"
+              @click=${this.dismissRecoveryNotice}>
+              ×
+            </button>
+          </div>
+        `
+      : nothing
+
     const busy = this._submitting || this._passkeyBusy
 
     return html`
       <div class="sign-in-container">
         <slot name="header"></slot>
-        ${err}
+        ${notice} ${err}
         <form class="sign-in-form" @submit=${this.emailStart}>
           <md-text-field
             color="filled"
@@ -549,6 +653,7 @@ export class SignIn extends LitElement {
     }
 
     this.error = null
+    this.recoveryNotice = null
     this._statusMessage = ''
     this._submitting = true
     try {
@@ -631,6 +736,31 @@ export class SignIn extends LitElement {
     this._rearmConditionalIfEligible()
   }
 
+  formatWebAuthnError(error, action = 'signin') {
+    const name = error?.name || ''
+    const code = error?.code || ''
+    const message = error?.message || ''
+    if (
+      name === 'NotAllowedError' ||
+      name === 'AbortError' ||
+      code === 'ERROR_CEREMONY_ABORTED' ||
+      message.includes('https://www.w3.org/TR/webauthn')
+    ) {
+      if (action === 'create') {
+        return 'Passkey setup was canceled or timed out. You can try again now or skip and set it up later.'
+      }
+      return 'Passkey sign-in was canceled or timed out. You can try again or sign in with your email instead.'
+    }
+    if (name === 'InvalidStateError' && action === 'create') {
+      return 'A passkey is already registered on this device.'
+    }
+    const fallback =
+      action === 'create'
+        ? 'Failed to create passkey. Please try again.'
+        : 'Unable to sign in with a passkey. Please try again or sign in with email instead.'
+    return extractErrorMessage(error, fallback)
+  }
+
   // for onclick
   async signin() {
     return this.signin2(false)
@@ -688,7 +818,8 @@ export class SignIn extends LitElement {
       verified = await this._verifyPasskeyCredential(cred, { conditionalUI: false })
     } catch (e) {
       if (!this._connected) return
-      const message = formatPasskeyError(e)
+      const message = this.formatWebAuthnError(e, 'signin')
+      console.error(e)
       this.error = { message, cause: e }
       this._emit('auth-error', { action: 'passkey', error: e, message, conditionalUI: false })
     } finally {
@@ -758,7 +889,7 @@ export class SignIn extends LitElement {
       verified = await this._verifyPasskeyCredential(probeResult.credential, { conditionalUI: true })
     } catch (e) {
       if (!this._connected) return
-      const message = formatPasskeyError(e)
+      const message = this.formatWebAuthnError(e, 'signin')
       console.error(e)
       this.error = { message, cause: e }
       this._emit('auth-error', { action: 'passkey', error: e, message, conditionalUI: true })
@@ -812,10 +943,8 @@ export class SignIn extends LitElement {
       }
     } catch (err) {
       if (!this._connected) return
-      const message =
-        err?.name === 'AbortError' || err?.name === 'NotAllowedError'
-          ? 'Passkey creation was canceled or timed out. Please try again.'
-          : extractErrorMessage(err, 'Failed to create passkey. Please try again.')
+      const message = this.formatWebAuthnError(err, 'create')
+      console.error(err)
       this.error = { message, cause: err }
       this._emit('auth-error', { action: 'create-passkey', error: err, message })
     } finally {

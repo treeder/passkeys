@@ -25,5 +25,24 @@ export async function onRequest(c) {
     }
     throw e
   }
-  return await c.next()
+  let res = await c.next()
+  if (c.data.staleSessionCookie) {
+    let hasSetCookie =
+      typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie().length > 0
+        : Boolean(res.headers.get('Set-Cookie'))
+    if (!hasSetCookie) {
+      let headers = new Headers(res.headers)
+      let cookies = deleteCookies(c, { domainLevels: globals.domainLevels })
+      for (let cookie of cookies) {
+        headers.append('Set-Cookie', cookie)
+      }
+      return new Response(res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers,
+      })
+    }
+  }
+  return res
 }

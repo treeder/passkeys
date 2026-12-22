@@ -27,16 +27,19 @@ export async function auth(c, next) {
     let c2 = parse(cookie)
     let sessionID = c2.session
     if (sessionID) {
-      return await setupUserSession(c, sessionID)
+      return await setupUserSession(c, sessionID, { allowMissing: true })
     }
   }
 }
 
-async function setupUserSession(c, sessionID) {
+async function setupUserSession(c, sessionID, { allowMissing = false } = {}) {
   // Fetch any session data or user information you want here and attach it to the request object so you can use it in your routes
-  c.data.sessionID
   let r = await c.data.kv.get(`session-${sessionID}`)
   if (!r) {
+    if (allowMissing) {
+      c.data.staleSessionCookie = true
+      return
+    }
     throw new APIError('Session not found', { status: 401 })
   }
   let session = JSON.parse(r)
