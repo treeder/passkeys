@@ -43,9 +43,10 @@ export function extractErrorMessage(err, fallback = 'Something went wrong. Pleas
 export function formatPasskeyError(
   err,
   fallback = 'Unable to sign in with a passkey. Please try again or sign in with email instead.',
+  cancelMessage = 'Passkey sign-in was canceled or timed out. Try again or sign in with email instead.',
 ) {
   if (err?.name === 'AbortError' || err?.name === 'NotAllowedError') {
-    return 'Passkey sign-in was canceled or timed out. Try again or sign in with email instead.'
+    return cancelMessage
   }
   return extractErrorMessage(err, fallback)
 }
