@@ -45,6 +45,34 @@ function matchesAuthenticatedUserId(providedUserId, authUserId) {
   return false
 }
 
+function assertMethod(c, allowedMethods) {
+  const rawMethod = c?.request?.method
+  if (typeof rawMethod !== 'string' || !rawMethod.trim()) {
+    return null
+  }
+  const method = rawMethod.trim().toUpperCase()
+  if (!allowedMethods.includes(method)) {
+    return Response.json(
+      { error: { message: 'Method not allowed' } },
+      { status: 405, headers: { Allow: allowedMethods.join(', ') } },
+    )
+  }
+  return null
+}
+
+async function parseJsonObjectBody(c) {
+  let data
+  try {
+    data = await c.request.json()
+  } catch {
+    return { data: null, error: Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 }) }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { data: null, error: Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 }) }
+  }
+  return { data, error: null }
+}
+
 /**
  * @typedef {Object} PasskeysOptions
  * @property {String} [appName] - the name of your app
@@ -84,21 +112,26 @@ export class Passkeys {
   }
 
   async emailStart(c) {
-    const input = await c.request.json()
-    if (input.email) {
-      input.email = input.email.trim().toLowerCase()
+    const methodError = assertMethod(c, ['POST'])
+    if (methodError) return methodError
+
+    const { data: input, error: bodyError } = await parseJsonObjectBody(c)
+    if (bodyError) return bodyError
+    const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
+    if (!email) {
+      return Response.json({ error: { message: 'Email is required' } }, { status: 400 })
     }
 
     // todo: callback to let implementor create a user
     let userId = null
     if (this.opts.emailStart) {
-      let ur = await this.opts.emailStart({ email: input.email })
+      let ur = await this.opts.emailStart({ email })
       if (ur) {
         userId = ur.userId
       }
     }
     if (!userId) {
-      userId = input.email // nanoid()
+      userId = email // nanoid()
     }
 
     let token = nanoid(30)
@@ -107,7 +140,7 @@ export class Passkeys {
       `email-token-${token}`,
       JSON.stringify({
         token,
-        email: input.email,
+        email,
         userId: userId,
         afterLoginHref: input.afterLoginHref || input.redir || input.redirect,
       }),
@@ -119,14 +152,14 @@ export class Passkeys {
     this.opts.logger.log('auth link:', url) // get the link from the console
     if (this.opts.mailer) {
       await this.opts.mailer.send({
-        to: input.email,
+        to: email,
         subject: `Sign in to ${this.opts.appName || 'my app'}`,
         body: ebody,
       })
       return Response.json({ message: 'Check your email to continue.' })
     } else if (this.opts.emailSend) {
       // callback to send your own email
-      await this.opts.emailSend({ userId, email: input.email, token, url })
+      await this.opts.emailSend({ userId, email, token, url })
       return Response.json({ message: 'Check your email to continue.' })
     } else {
       // send link back to client, for demo
@@ -138,8 +171,14 @@ export class Passkeys {
   }
 
   async emailVerify(c) {
+    const methodError = assertMethod(c, ['GET'])
+    if (methodError) return methodError
+
     const { searchParams } = new URL(c.request.url)
-    let token = searchParams.get('token')
+    let token = searchParams.get('token')?.trim()
+    if (!token) {
+      return Response.json({ error: { message: 'Verification token is required' } }, { status: 400 })
+    }
     // we're checking if this token exists in the kv store, if so, then it's verified
     let r = await this.opts.kv.get(`email-token-${token}`)
     if (!r) throw new APIError('auth token not found, please try signing in again', { status: 401 })
@@ -204,6 +243,9 @@ export class Passkeys {
   }
 
   async new(c) {
+    const methodError = assertMethod(c, ['POST'])
+    if (methodError) return methodError
+
     const authUser = await this.getAuthenticatedUser(c)
     if (!authUser) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
@@ -264,21 +306,17 @@ export class Passkeys {
   }
 
   async create(c) {
+    const methodError = assertMethod(c, ['POST'])
+    if (methodError) return methodError
+
     const authUser = await this.getAuthenticatedUser(c)
     if (!authUser) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
     }
     const { userId, email } = authUser
 
-    let input
-    try {
-      input = await c.request.json()
-    } catch {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
+    const { data: input, error: bodyError } = await parseJsonObjectBody(c)
+    if (bodyError) return bodyError
 
     if (input.userId !== undefined && input.userId !== null && !matchesAuthenticatedUserId(input.userId, userId)) {
       return Response.json({ error: { message: 'Forbidden' } }, { status: 403 })
@@ -386,6 +424,9 @@ export class Passkeys {
   }
 
   async start(c) {
+    const methodError = assertMethod(c, ['POST'])
+    if (methodError) return methodError
+
     const options = await generateAuthenticationOptions({
       rpID: cookieDomain(this.c2(c), this.opts.domainLevels),
       // Require users to use a previously-registered authenticator
@@ -416,15 +457,11 @@ export class Passkeys {
   }
 
   async verify(c) {
-    let input
-    try {
-      input = await c.request.json()
-    } catch {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
+    const methodError = assertMethod(c, ['POST'])
+    if (methodError) return methodError
+
+    const { data: input, error: bodyError } = await parseJsonObjectBody(c)
+    if (bodyError) return bodyError
 
     const credId = input?.credential?.id
     const rawUserHandle = input?.credential?.response?.userHandle
@@ -595,6 +632,9 @@ export class Passkeys {
   }
 
   async check(c) {
+    const methodError = assertMethod(c, ['GET', 'POST'])
+    if (methodError) return methodError
+
     const authUser = await this.getAuthenticatedUser(c)
     if (!authUser) {
       throw new APIError(`Not logged in`, { status: 401 })
@@ -610,6 +650,9 @@ export class Passkeys {
   }
 
   async list(c) {
+    const methodError = assertMethod(c, ['GET'])
+    if (methodError) return methodError
+
     const authUser = await this.getAuthenticatedUser(c)
     if (!authUser) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
@@ -634,6 +677,9 @@ export class Passkeys {
   }
 
   async delete(c) {
+    const methodError = assertMethod(c, ['POST', 'DELETE'])
+    if (methodError) return methodError
+
     const authUser = await this.getAuthenticatedUser(c)
     if (!authUser) {
       return Response.json({ error: { message: 'Unauthorized' } }, { status: 401 })
