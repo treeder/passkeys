@@ -6,17 +6,23 @@ class MockKV {
   constructor() {
     this.store = new Map()
     this.ttls = new Map()
+    this.gets = 0
+    this.puts = 0
+    this.deletes = 0
   }
   async get(key) {
+    this.gets++
     return this.store.get(key) || null
   }
   async put(key, value, options = {}) {
+    this.puts++
     this.store.set(key, value)
     if (options && options.expirationTtl !== undefined) {
       this.ttls.set(key, options.expirationTtl)
     }
   }
   async delete(key) {
+    this.deletes++
     this.store.delete(key)
     this.ttls.delete(key)
   }
@@ -604,6 +610,245 @@ async function runSecurityTests() {
     )
 
     console.log('✔ Security Test 5 passed: new(), create(), and verify() work with c.data.user and numeric userId')
+  }
+
+  // 6. All Passkeys handlers enforce allowed HTTP methods with 405 + Allow header and zero KV mutations
+  {
+    const methodKv = new MockKV()
+    await methodKv.put(
+      'session-method-sess',
+      JSON.stringify({ id: 'method-sess', userId: 'user-method', email: 'method@test.io' }),
+    )
+    await methodKv.put(
+      'email-token-valid-tok',
+      JSON.stringify({ token: 'valid-tok', email: 'method@test.io', userId: 'user-method' }),
+    )
+    await methodKv.put('passkeys-pk-del-1', JSON.stringify({ id: 'pk-del-1', webAuthnUserID: 'user-method' }))
+    await methodKv.put('passkeys-pk-del-2', JSON.stringify({ id: 'pk-del-2', webAuthnUserID: 'user-method' }))
+    await methodKv.put(
+      'users-user-method',
+      JSON.stringify({
+        id: 'user-method',
+        email: 'method@test.io',
+        passkeys: [{ id: 'pk-del-1' }, { id: 'pk-del-2' }],
+      }),
+    )
+
+    const methodPasskeys = new Passkeys({
+      baseURL: 'http://localhost:8788/auth',
+      appName: 'Test App',
+      kv: methodKv,
+    })
+
+    const handlerCases = [
+      {
+        name: 'emailStart',
+        path: '/auth/email/start',
+        allow: 'POST',
+        disallowed: ['GET', 'HEAD', 'PUT', 'DELETE', 'PATCH'],
+      },
+      {
+        name: 'emailVerify',
+        path: '/auth/email/verify?token=valid-tok',
+        allow: 'GET',
+        disallowed: ['POST', 'HEAD', 'PUT', 'DELETE', 'PATCH'],
+      },
+      {
+        name: 'new',
+        path: '/auth/passkeys/new',
+        allow: 'POST',
+        disallowed: ['GET', 'HEAD', 'PUT', 'DELETE'],
+      },
+      {
+        name: 'create',
+        path: '/auth/passkeys/create',
+        allow: 'POST',
+        disallowed: ['GET', 'HEAD', 'PUT', 'DELETE'],
+      },
+      {
+        name: 'start',
+        path: '/auth/passkeys/start',
+        allow: 'POST',
+        disallowed: ['GET', 'HEAD', 'PUT', 'DELETE'],
+      },
+      {
+        name: 'verify',
+        path: '/auth/passkeys/verify',
+        allow: 'POST',
+        disallowed: ['GET', 'HEAD', 'PUT', 'DELETE'],
+      },
+      {
+        name: 'check',
+        path: '/auth/passkeys/check',
+        allow: 'GET, POST',
+        disallowed: ['HEAD', 'PUT', 'DELETE', 'PATCH'],
+      },
+      {
+        name: 'list',
+        path: '/auth/passkeys/list',
+        allow: 'GET',
+        disallowed: ['POST', 'HEAD', 'PUT', 'DELETE'],
+      },
+      {
+        name: 'delete',
+        path: '/auth/passkeys/delete?id=pk-del-1',
+        allow: 'POST, DELETE',
+        disallowed: ['GET', 'HEAD', 'PUT', 'PATCH'],
+      },
+      {
+        name: 'remove',
+        path: '/auth/passkeys/remove?id=pk-del-1',
+        allow: 'POST, DELETE',
+        disallowed: ['GET', 'HEAD', 'PUT', 'PATCH'],
+      },
+    ]
+
+    for (const { name, path, allow, disallowed } of handlerCases) {
+      for (const method of disallowed) {
+        const getsBefore = methodKv.gets
+        const putsBefore = methodKv.puts
+        const deletesBefore = methodKv.deletes
+        const res = await methodPasskeys[name](makeReq(path, { method, cookie: 'session=method-sess' }))
+        assert.strictEqual(res.status, 405, `${name}() should reject ${method} with 405`)
+        assert.strictEqual(res.headers.get('Allow'), allow, `${name}() 405 should set Allow: ${allow}`)
+        assert.deepStrictEqual(await res.json(), { error: { message: 'Method not allowed' } })
+        assert.strictEqual(methodKv.gets, getsBefore, `${name}() rejected ${method} must not read KV`)
+        assert.strictEqual(methodKv.puts, putsBefore, `${name}() rejected ${method} must not write KV`)
+        assert.strictEqual(methodKv.deletes, deletesBefore, `${name}() rejected ${method} must not delete KV`)
+      }
+    }
+
+    // Valid token and passkeys remain intact after all rejected method probes (e.g. HEAD on emailVerify, GET on delete)
+    assert(await methodKv.get('email-token-valid-tok'), 'HEAD/POST on emailVerify must not consume email token')
+    assert(await methodKv.get('passkeys-pk-del-1'), 'GET on delete/remove must not delete passkey')
+
+    // Allowed methods continue to work across multi-method and GET handlers
+    const checkGet = await methodPasskeys.check(
+      makeReq('/auth/passkeys/check', { method: 'GET', cookie: 'session=method-sess' }),
+    )
+    assert.strictEqual(checkGet.status, 200)
+    assert.strictEqual((await checkGet.json()).numPasskeys, 2)
+
+    const checkPost = await methodPasskeys.check(
+      makeReq('/auth/passkeys/check', { method: 'POST', cookie: 'session=method-sess', body: {} }),
+    )
+    assert.strictEqual(checkPost.status, 200)
+    assert.strictEqual((await checkPost.json()).numPasskeys, 2)
+
+    const listGet = await methodPasskeys.list(
+      makeReq('/auth/passkeys/list', { method: 'GET', cookie: 'session=method-sess' }),
+    )
+    assert.strictEqual(listGet.status, 200)
+    assert.strictEqual((await listGet.json()).passkeys.length, 2)
+
+    const delDelete = await methodPasskeys.delete(
+      makeReq('/auth/passkeys/delete?id=pk-del-1', { method: 'DELETE', cookie: 'session=method-sess' }),
+    )
+    assert.strictEqual(delDelete.status, 200)
+    assert.strictEqual(await methodKv.get('passkeys-pk-del-1'), null)
+
+    const removePost = await methodPasskeys.remove(
+      makeReq('/auth/passkeys/remove', { method: 'POST', cookie: 'session=method-sess', body: { id: 'pk-del-2' } }),
+    )
+    assert.strictEqual(removePost.status, 200)
+    assert.strictEqual(await methodKv.get('passkeys-pk-del-2'), null)
+
+    // Backwards compatibility: synthetic mock request omitting .method is allowed
+    const syntheticCheck = await methodPasskeys.check({
+      request: {
+        url: 'http://localhost:8788/auth/passkeys/check',
+        headers: new Headers({ cookie: 'session=method-sess' }),
+      },
+      data: {},
+      env: {},
+    })
+    assert.strictEqual(syntheticCheck.status, 200)
+
+    console.log(
+      '✔ Security Test 6 passed: all handlers enforce HTTP methods with 405, Allow header, and zero KV writes',
+    )
+  }
+
+  // 7. emailStart() rejects invalid JSON, non-object/array bodies, and missing/non-string email with 400 and zero KV writes
+  {
+    const emailKv = new MockKV()
+    const emailPasskeys = new Passkeys({
+      baseURL: 'http://localhost:8788/auth',
+      appName: 'Test App',
+      kv: emailKv,
+    })
+
+    const badJsonPayloads = [
+      { label: 'malformed JSON', opts: { rawBody: '{invalid' } },
+      { label: 'empty body', opts: { rawBody: '' } },
+      { label: 'null JSON', opts: { rawBody: 'null' } },
+      { label: 'array JSON', opts: { rawBody: '["a@test.io"]' } },
+      { label: 'string JSON', opts: { rawBody: '"a@test.io"' } },
+      { label: 'number JSON', opts: { rawBody: '42' } },
+      { label: 'boolean JSON', opts: { rawBody: 'true' } },
+    ]
+
+    for (const { label, opts } of badJsonPayloads) {
+      const putsBefore = emailKv.puts
+      const res = await emailPasskeys.emailStart(makeReq('/auth/email/start', { method: 'POST', ...opts }))
+      assert.strictEqual(res.status, 400, `emailStart(${label}) should return 400`)
+      assert.deepStrictEqual(await res.json(), { error: { message: 'Invalid JSON body' } })
+      assert.strictEqual(emailKv.puts, putsBefore, `emailStart(${label}) must not write KV`)
+    }
+
+    const badEmailPayloads = [
+      { label: 'missing email', body: {} },
+      { label: 'empty email', body: { email: '' } },
+      { label: 'whitespace email', body: { email: '   ' } },
+      { label: 'numeric email', body: { email: 12345 } },
+      { label: 'null email', body: { email: null } },
+      { label: 'array email', body: { email: ['a@test.io'] } },
+      { label: 'object email', body: { email: { address: 'a@test.io' } } },
+    ]
+
+    for (const { label, body } of badEmailPayloads) {
+      const putsBefore = emailKv.puts
+      const res = await emailPasskeys.emailStart(makeReq('/auth/email/start', { method: 'POST', body }))
+      assert.strictEqual(res.status, 400, `emailStart(${label}) should return 400`)
+      assert.deepStrictEqual(await res.json(), { error: { message: 'Email is required' } })
+      assert.strictEqual(emailKv.puts, putsBefore, `emailStart(${label}) must not write KV`)
+    }
+
+    // Valid email still succeeds and normalizes casing/whitespace
+    const okRes = await emailPasskeys.emailStart(
+      makeReq('/auth/email/start', { method: 'POST', body: { email: '  Valid.User@Example.COM  ' } }),
+    )
+    assert.strictEqual(okRes.status, 200)
+    const okBody = await okRes.json()
+    const token = new URL(okBody.link).searchParams.get('token')
+    const stored = JSON.parse(await emailKv.get(`email-token-${token}`))
+    assert.strictEqual(stored.email, 'valid.user@example.com')
+
+    console.log('✔ Security Test 7 passed: emailStart() rejects invalid JSON and missing/invalid email with 400')
+  }
+
+  // 8. emailVerify() rejects missing/blank ?token= with 400 before querying KV
+  {
+    const verifyKv = new MockKV()
+    const verifyPasskeys = new Passkeys({
+      baseURL: 'http://localhost:8788/auth',
+      appName: 'Test App',
+      kv: verifyKv,
+    })
+
+    for (const path of ['/auth/email/verify', '/auth/email/verify?token=', '/auth/email/verify?token=%20%20']) {
+      const getsBefore = verifyKv.gets
+      const putsBefore = verifyKv.puts
+      const deletesBefore = verifyKv.deletes
+      const res = await verifyPasskeys.emailVerify(makeReq(path, { method: 'GET' }))
+      assert.strictEqual(res.status, 400, `emailVerify(${path}) should return 400`)
+      assert.deepStrictEqual(await res.json(), { error: { message: 'Verification token is required' } })
+      assert.strictEqual(verifyKv.gets, getsBefore, `emailVerify(${path}) must not query KV`)
+      assert.strictEqual(verifyKv.puts, putsBefore, `emailVerify(${path}) must not write KV`)
+      assert.strictEqual(verifyKv.deletes, deletesBefore, `emailVerify(${path}) must not delete KV`)
+    }
+
+    console.log('✔ Security Test 8 passed: emailVerify() rejects missing/blank token with 400 before querying KV')
   }
 
   console.log('\nAll passkey security tests passed successfully!')

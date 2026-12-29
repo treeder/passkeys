@@ -7,6 +7,7 @@ export async function testNumericDomain(c) {
   // We expect Domain=example.com (last 2 parts)
 
   let res = await c.api.fetch('/v2/auth/passkeys/start', {
+    method: 'POST',
     raw: true,
     headers: {
       'X-Forwarded-Host': 'a.b.c.example.com',
@@ -30,6 +31,7 @@ export async function testNumericDomain2(c) {
   // 'localhost'.split('.') -> ['localhost']. length 1. 1 < 2 -> returns h ('localhost').
 
   let res = await c.api.fetch('/v2/auth/passkeys/start', {
+    method: 'POST',
     raw: true,
     headers: {
       'X-Forwarded-Host': 'localhost',
