@@ -60,6 +60,19 @@ function assertMethod(c, allowedMethods) {
   return null
 }
 
+async function parseJsonObjectBody(c) {
+  let data
+  try {
+    data = await c.request.json()
+  } catch {
+    return { data: null, error: Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 }) }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { data: null, error: Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 }) }
+  }
+  return { data, error: null }
+}
+
 /**
  * @typedef {Object} PasskeysOptions
  * @property {String} [appName] - the name of your app
@@ -102,15 +115,8 @@ export class Passkeys {
     const methodError = assertMethod(c, ['POST'])
     if (methodError) return methodError
 
-    let input
-    try {
-      input = await c.request.json()
-    } catch {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
+    const { data: input, error: bodyError } = await parseJsonObjectBody(c)
+    if (bodyError) return bodyError
     const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
     if (!email) {
       return Response.json({ error: { message: 'Email is required' } }, { status: 400 })
@@ -309,15 +315,8 @@ export class Passkeys {
     }
     const { userId, email } = authUser
 
-    let input
-    try {
-      input = await c.request.json()
-    } catch {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
+    const { data: input, error: bodyError } = await parseJsonObjectBody(c)
+    if (bodyError) return bodyError
 
     if (input.userId !== undefined && input.userId !== null && !matchesAuthenticatedUserId(input.userId, userId)) {
       return Response.json({ error: { message: 'Forbidden' } }, { status: 403 })
@@ -461,15 +460,8 @@ export class Passkeys {
     const methodError = assertMethod(c, ['POST'])
     if (methodError) return methodError
 
-    let input
-    try {
-      input = await c.request.json()
-    } catch {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      return Response.json({ error: { message: 'Invalid JSON body' } }, { status: 400 })
-    }
+    const { data: input, error: bodyError } = await parseJsonObjectBody(c)
+    if (bodyError) return bodyError
 
     const credId = input?.credential?.id
     const rawUserHandle = input?.credential?.response?.userHandle
