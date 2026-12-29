@@ -3,7 +3,7 @@ import { TestKit, assert } from 'testkit'
 
 export async function testDefaultDomain(c) {
   console.log('Running testDefaultDomain')
-  let res = await c.api.fetch('/v2/auth/passkeys/start', { raw: true })
+  let res = await c.api.fetch('/v2/auth/passkeys/start', { method: 'POST', raw: true })
   assert(res.status == 200, 'status is not 200')
 
   let cookie = res.headers.get('Set-Cookie')
