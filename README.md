@@ -185,7 +185,7 @@ If you'd like to use a CDN rather than your bundler, the above part stays the sa
       "material/": "https://cdn.jsdelivr.net/gh/treeder/material@2.11/",
       "api": "https://cdn.jsdelivr.net/gh/treeder/api@1/api.js",
       "state": "https://cdn.jsdelivr.net/gh/treeder/state@3/state.js",
-      "passkeys/": "https://cdn.jsdelivr.net/gh/treeder/passkeys@6/"
+      "passkeys/": "https://cdn.jsdelivr.net/gh/treeder/passkeys@7/"
     }
   }
 </script>
