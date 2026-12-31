@@ -293,6 +293,7 @@ async function runSignInComponentTests() {
     assert.strictEqual(resolveSignoutURL({ baseURL: '' }), '/signout')
     assert.strictEqual(resolveSignoutURL({ url: '/custom/logout', baseURL: '/auth' }), '/custom/logout')
     assert.strictEqual(resolveSignoutURL({ signoutURL: '/alt/logout', baseURL: '/auth' }), '/alt/logout')
+    assert.strictEqual(resolveSignoutURL({ url: '   ', signoutURL: '/alt/logout', baseURL: '/auth' }), '/alt/logout')
 
     const calls = []
     const mockFetch = async (url, init) => {

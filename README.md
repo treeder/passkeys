@@ -118,26 +118,6 @@ On your sign in page, add:
 <sign-in baseURL="/auth"></sign-in>
 ```
 
-For a sign-in / sign-out button in your navigation bar:
-
-```html
-<script type="module">
-  import 'passkeys/public/components/sign-in-button.js'
-</script>
-
-<sign-in-button baseURL="/auth"></sign-in-button>
-```
-
-`<sign-in-button>` accepts `baseURL` (defaults to `"/auth"`), `signoutURL` (optional explicit override for the `POST` sign-out endpoint), `domainLevels` (optional, for legacy cookie cleanup), and `user`.
-
-You can also call the `signOut` helper directly:
-
-```js
-import { signOut } from 'passkeys/public/js/signout.js'
-
-await signOut({ baseURL: '/auth' })
-```
-
 Attributes / properties:
 
 - `baseURL`: Base URL for the auth endpoints (e.g. `/auth`).
@@ -163,6 +143,28 @@ Events (all bubble and cross shadow DOM boundaries):
 - `passkey-verified`: `{ response, conditionalUI }` (cancelable via `event.preventDefault()` to handle navigation yourself)
 - `passkey-created`: `{ response, userId }`
 - `auth-error`: `{ action, error, message, conditionalUI? }`
+
+#### Sign-in / Sign-out Button & Helper
+
+For a sign-in / sign-out button in your navigation bar:
+
+```html
+<script type="module">
+  import 'passkeys/public/components/sign-in-button.js'
+</script>
+
+<sign-in-button baseURL="/auth"></sign-in-button>
+```
+
+`<sign-in-button>` accepts `baseURL` (defaults to `"/auth"`), `signoutURL` (optional explicit override for the `POST` sign-out endpoint), `domainLevels` (optional, for legacy cookie cleanup), and `user`.
+
+You can also call the `signOut` helper directly:
+
+```js
+import { signOut } from 'passkeys/public/js/signout.js'
+
+await signOut({ baseURL: '/auth' })
+```
 
 Using a CDN:
 

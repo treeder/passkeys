@@ -67,13 +67,19 @@ export class SignInButton extends LitElement {
     return !!(user && (user.id || user.email))
   }
   async signOut() {
-    state.delete('user')
-    await signOut({
-      baseURL: this.baseURL,
-      url: this.signoutURL || undefined,
-      domainLevels: this.domainLevels,
-    })
-    window.location.href = '/'
+    if (this._signingOut) return
+    this._signingOut = true
+    try {
+      state.delete('user')
+      await signOut({
+        baseURL: this.baseURL,
+        url: this.signoutURL || undefined,
+        domainLevels: this.domainLevels,
+      })
+      window.location.href = '/'
+    } finally {
+      this._signingOut = false
+    }
   }
 }
 customElements.define('sign-in-button', SignInButton)

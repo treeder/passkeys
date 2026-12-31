@@ -1,9 +1,10 @@
 import { cookieDomain } from './cookies.js'
 
 export function resolveSignoutURL({ baseURL = '/auth', url, signoutURL } = {}) {
-  const explicitUrl = url || signoutURL
-  if (typeof explicitUrl === 'string' && explicitUrl.trim()) {
-    return explicitUrl.trim()
+  for (const candidate of [url, signoutURL]) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim()
+    }
   }
   const normalizedBase = typeof baseURL === 'string' ? baseURL.trim().replace(/\/+$/, '') : '/auth'
   return `${normalizedBase}/signout`
