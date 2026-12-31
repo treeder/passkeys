@@ -11,11 +11,17 @@ export class SignInButton extends LitElement {
 
   static properties = {
     user: { type: Object },
+    baseURL: { type: String },
+    signoutURL: { type: String },
+    domainLevels: { type: Number },
   }
 
   constructor() {
     super()
     this.user = null
+    this.baseURL = '/auth'
+    this.signoutURL = ''
+    this.domainLevels = undefined
   }
 
   connectedCallback() {
@@ -62,7 +68,11 @@ export class SignInButton extends LitElement {
   }
   async signOut() {
     state.delete('user')
-    await signOut()
+    await signOut({
+      baseURL: this.baseURL,
+      url: this.signoutURL || undefined,
+      domainLevels: this.domainLevels,
+    })
     window.location.href = '/'
   }
 }

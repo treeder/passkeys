@@ -42,6 +42,8 @@ export async function onRequest(c) {
     if (p[1] == 'delete' || p[1] == 'remove') {
       return await passkeys.delete(c)
     }
+  } else if (p[0] == 'signout') {
+    return await passkeys.signout(c)
   }
   return Response.json({})
 }

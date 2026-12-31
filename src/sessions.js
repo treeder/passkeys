@@ -54,7 +54,7 @@ async function putSession(c, sessionID, sessionData, options = {}) {
       secure: true,
       sameSite: 'lax',
       domain: cookieDomain(c, options.domainLevels),
-      // httpOnly: true,
+      httpOnly: true,
       maxAge: maxAge,
     }),
   ]
@@ -62,6 +62,20 @@ async function putSession(c, sessionID, sessionData, options = {}) {
     sessionID,
     cookies,
   }
+}
+
+export async function deleteSession(c) {
+  const cookie = c.request.headers.get('cookie') || ''
+  let c2 = parse(cookie)
+  let sessionID = c2.session
+  if (sessionID && typeof c.kv?.delete === 'function') {
+    try {
+      await c.kv.delete(`session-${sessionID}`)
+    } catch (e) {
+      c.logger?.log?.('Failed to delete session:', e)
+    }
+  }
+  return sessionID || null
 }
 
 // this will merge sessionData with existing session

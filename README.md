@@ -37,7 +37,7 @@ let passkeys = new Passkeys({
   appName: 'Passkeys demo', // the name of your app
   baseURL: `${hostURL(c)}/auth`, // base URL of your app including path up to the endpoints below
   afterEmailVerifyURL: `${hostURL(c)}/signin`, // URL to redirect to after email verification
-  kv: c.env.KV, // a key value store with 2 functions: `put(key, value)` and `get(key)`
+  kv: c.env.KV, // a key value store with `put(key, value)`, `get(key)`, and `delete(key)`
   mailer: globals.mailer, // a mailer with a send function: `send({to: "email", subject: "subject", body: "body"})`
   logger: c.data.logger, // (optional) a logger with a log function: `log(message)`
   domainLevels: 2, // (optional) number of domain levels to use for cookies and rpID, default is full domain. Use 2 for root domain, eg: passkeys.com, Use 3 for a subdomain, eg: auth.passkeys.com, and so on. Use the same level for your cookies too (all cookie functions in this library will use this).
@@ -67,6 +67,8 @@ if (p[0] == 'email') {
   if (p[1] == 'check') {
     return await passkeys.check(c)
   }
+} else if (p[0] == 'signout') {
+  return await passkeys.signout(c)
 }
 ```
 
@@ -78,16 +80,25 @@ Callbacks you can use to update your database:
 - emailVerified({email, userId}): Called after user clicks the verification link in their email and email is verified.
 - passkeyVerified({email, userId}): Called after user logs in with a passkey.
 
-You'll need 6 endpoints:
+You'll need 7 endpoints:
 
-- /email/start
-- /email/verify
-- /passkeys/new
-- /passkeys/create
-- /passkeys/start
-- /passkeys/verify
+- `POST /email/start`
+- `GET /email/verify`
+- `POST /passkeys/new`
+- `POST /passkeys/create`
+- `POST /passkeys/start`
+- `POST /passkeys/verify`
+- `POST /signout`
 
 See an example of adding these endpoints [here](functions/v2/auth/[[catchall]].js)
+
+#### Session Cookies & Sign-Out
+
+Session cookies (`session`) are set with `HttpOnly`, `Secure`, and `SameSite=Lax` so they cannot be read or cleared from client-side JavaScript (`document.cookie`).
+
+To sign a user out, call `POST <baseURL>/signout` (handled by `passkeys.signout(c)`), which revokes the `session-<id>` entry in KV and emits `HttpOnly` clearing `Set-Cookie` headers with `Cache-Control: private, no-store`.
+
+> **Breaking change:** Because the `session` cookie is `HttpOnly`, consumers that previously signed users out solely via client-side `document.cookie` mutation or read the `session` cookie from JavaScript must mount `POST <baseURL>/signout` and rely on browser-managed cookies (with `credentials: 'include'` for cross-subdomain requests).
 
 ### Frontend
 
@@ -105,6 +116,26 @@ On your sign in page, add:
 </script>
 
 <sign-in baseURL="/auth"></sign-in>
+```
+
+For a sign-in / sign-out button in your navigation bar:
+
+```html
+<script type="module">
+  import 'passkeys/public/components/sign-in-button.js'
+</script>
+
+<sign-in-button baseURL="/auth"></sign-in-button>
+```
+
+`<sign-in-button>` accepts `baseURL` (defaults to `"/auth"`), `signoutURL` (optional explicit override for the `POST` sign-out endpoint), `domainLevels` (optional, for legacy cookie cleanup), and `user`.
+
+You can also call the `signOut` helper directly:
+
+```js
+import { signOut } from 'passkeys/public/js/signout.js'
+
+await signOut({ baseURL: '/auth' })
 ```
 
 Attributes / properties:

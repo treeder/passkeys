@@ -63,7 +63,9 @@ export function deleteCookies(c, options = {}) {
     serialize('session', '', {
       path: '/',
       maxAge: 0,
+      httpOnly: true,
       secure: true,
+      sameSite: 'lax',
       domain,
     }),
   )

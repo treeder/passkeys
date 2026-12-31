@@ -511,9 +511,9 @@ export class SignIn extends LitElement {
     return !!(user && (user.id || user.email))
   }
 
-  signOut() {
+  async signOut() {
     state.delete('user')
-    signOut()
+    await signOut({ baseURL: this.baseURL })
     window.location.href = '/'
   }
 
