@@ -1,7 +1,14 @@
 import { parse } from 'cookie-es'
 import { nanoid } from 'nanoid'
-import { PASSKEY_CHALLENGE_COOKIE, cookieDomain, hostname, hostURL, serializePasskeyChallengeCookie } from './utils.js'
-import { getSession, setSession } from './sessions.js'
+import {
+  PASSKEY_CHALLENGE_COOKIE,
+  cookieDomain,
+  deleteCookies,
+  hostname,
+  hostURL,
+  serializePasskeyChallengeCookie,
+} from './utils.js'
+import { deleteSession, getSession, setSession } from './sessions.js'
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
@@ -721,5 +728,20 @@ export class Passkeys {
 
   async remove(c) {
     return await this.delete(c)
+  }
+
+  async signout(c) {
+    const methodError = assertMethod(c, ['POST'])
+    if (methodError) return methodError
+
+    const c2 = this.c2(c)
+    await deleteSession(c2)
+
+    let cookies = deleteCookies(c2, { domainLevels: this.opts.domainLevels })
+    let response = Response.json({ ok: true }, { headers: { 'Cache-Control': 'private, no-store' } })
+    for (let cookie of cookies) {
+      response.headers.append('Set-Cookie', cookie)
+    }
+    return response
   }
 }

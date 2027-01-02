@@ -1,6 +1,6 @@
 {
   "name": "passkeys",
-  "version": "6.2.5",
+  "version": "7.0.0",
   "type": "module",
   "description": "",
   "main": "passkeys.js",

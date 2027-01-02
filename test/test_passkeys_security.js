@@ -497,7 +497,13 @@ async function runSecurityTests() {
     const setCookies = legitRes.headers.getSetCookie()
     const sessionCookie = setCookies.find((c) => c.startsWith('session='))
     const clearedChallengeCookie = setCookies.find((c) => c.startsWith('passkey_challenge='))
-    assert(sessionCookie && sessionCookie.includes('SameSite=Lax'), 'verify() should set rotated session cookie')
+    assert(
+      sessionCookie &&
+        sessionCookie.includes('HttpOnly') &&
+        sessionCookie.includes('Secure') &&
+        sessionCookie.includes('SameSite=Lax'),
+      'verify() should set rotated HttpOnly, Secure, SameSite=Lax session cookie',
+    )
     assert(
       clearedChallengeCookie &&
         clearedChallengeCookie.includes('Max-Age=0') &&
@@ -701,6 +707,12 @@ async function runSecurityTests() {
         allow: 'POST, DELETE',
         disallowed: ['GET', 'HEAD', 'PUT', 'PATCH'],
       },
+      {
+        name: 'signout',
+        path: '/auth/signout',
+        allow: 'POST',
+        disallowed: ['GET', 'HEAD', 'PUT', 'DELETE', 'PATCH'],
+      },
     ]
 
     for (const { name, path, allow, disallowed } of handlerCases) {
@@ -718,9 +730,10 @@ async function runSecurityTests() {
       }
     }
 
-    // Valid token and passkeys remain intact after all rejected method probes (e.g. HEAD on emailVerify, GET on delete)
+    // Valid token, passkeys, and session remain intact after all rejected method probes
     assert(await methodKv.get('email-token-valid-tok'), 'HEAD/POST on emailVerify must not consume email token')
     assert(await methodKv.get('passkeys-pk-del-1'), 'GET on delete/remove must not delete passkey')
+    assert(await methodKv.get('session-method-sess'), 'GET on signout must not revoke session')
 
     // Allowed methods continue to work across multi-method and GET handlers
     const checkGet = await methodPasskeys.check(
@@ -849,6 +862,103 @@ async function runSecurityTests() {
     }
 
     console.log('✔ Security Test 8 passed: emailVerify() rejects missing/blank token with 400 before querying KV')
+  }
+
+  // 9. signout() deletes KV session, sets Cache-Control: private, no-store, clears HttpOnly cookies, and is wired in demo route
+  {
+    const assertClearedCookie = (res, name, extra = []) => {
+      const cookie = res.headers.getSetCookie().find((c) => c.startsWith(`${name}=;`))
+      for (const attr of ['Max-Age=0', 'HttpOnly', 'Secure', 'SameSite=Lax', ...extra]) {
+        assert(cookie && cookie.includes(attr), `${name} clearing cookie should include ${attr}`)
+      }
+    }
+    const signoutKv = new MockKV()
+    const logged = []
+    await signoutKv.put('session-active-sess', JSON.stringify({ id: 'active-sess', userId: 'user-signout' }))
+    const signoutPasskeys = new Passkeys({
+      baseURL: 'http://localhost:8788/auth',
+      appName: 'Test App',
+      kv: signoutKv,
+      logger: { log: (...args) => logged.push(args) },
+    })
+
+    // POST /auth/signout revokes KV session and emits HttpOnly, Secure, SameSite=Lax clearing cookies
+    const res = await signoutPasskeys.signout(
+      makeReq('/auth/signout', { method: 'POST', cookie: 'session=active-sess; passkey_challenge=chal-1' }),
+    )
+    assert.strictEqual(res.status, 200)
+    assert.deepStrictEqual(await res.json(), { ok: true })
+    assert.strictEqual(res.headers.get('Cache-Control'), 'private, no-store')
+    assert.strictEqual(await signoutKv.get('session-active-sess'), null, 'signout() should delete session from KV')
+    assertClearedCookie(res, 'session')
+    assertClearedCookie(res, 'passkey_challenge')
+
+    // POST /auth/signout without session cookie succeeds idempotently without KV delete
+    const deletesBefore = signoutKv.deletes
+    const anonRes = await signoutPasskeys.signout(makeReq('/auth/signout', { method: 'POST' }))
+    assert.strictEqual(anonRes.status, 200)
+    assert.deepStrictEqual(await anonRes.json(), { ok: true })
+    assert.strictEqual(signoutKv.deletes, deletesBefore, 'signout() without cookie should not call kv.delete')
+    assertClearedCookie(anonRes, 'session')
+
+    // KV delete failure logs error and still clears cookies with Cache-Control: private, no-store
+    const failingKv = new MockKV()
+    failingKv.delete = async () => {
+      throw new Error('kv unavailable')
+    }
+    const failingPasskeys = new Passkeys({
+      baseURL: 'http://localhost:8788/auth',
+      appName: 'Test App',
+      kv: failingKv,
+      logger: { log: (...args) => logged.push(args) },
+    })
+    const failDelRes = await failingPasskeys.signout(
+      makeReq('/auth/signout', { method: 'POST', cookie: 'session=err-sess' }),
+    )
+    assert.strictEqual(failDelRes.status, 200)
+    assert.strictEqual(failDelRes.headers.get('Cache-Control'), 'private, no-store')
+    assertClearedCookie(failDelRes, 'session')
+    assert(logged.some((args) => String(args[0]).includes('Failed to delete session')))
+
+    // domainLevels is forwarded to deleteCookies on subdomains
+    const subPasskeys = new Passkeys({
+      baseURL: 'https://app.example.com/auth',
+      appName: 'Test App',
+      kv: signoutKv,
+      domainLevels: 2,
+    })
+    const subRes = await subPasskeys.signout({
+      request: new Request('https://app.example.com/auth/signout', { method: 'POST' }),
+      data: {},
+      env: {},
+    })
+    assertClearedCookie(subRes, 'session', ['Domain=example.com'])
+    assertClearedCookie(subRes, 'passkey_challenge', ['Domain=example.com'])
+
+    // Demo catchall route functions/v2/auth/[[catchall]].js wires POST /v2/auth/signout and rejects GET
+    const { onRequest: catchallOnRequest } = await import('../functions/v2/auth/[[catchall]].js')
+    const routeKv = new MockKV()
+    await routeKv.put('session-route-sess', JSON.stringify({ id: 'route-sess', userId: 'u-route' }))
+    const makeRouteCtx = (method) => ({
+      params: { catchall: ['signout'] },
+      request: new Request('http://localhost:8788/v2/auth/signout', {
+        method,
+        headers: { cookie: 'session=route-sess' },
+      }),
+      env: { KV: routeKv },
+      data: {},
+    })
+    const routeGet = await catchallOnRequest(makeRouteCtx('GET'))
+    assert.strictEqual(routeGet.status, 405, 'demo route should reject GET /v2/auth/signout with 405')
+    assert(await routeKv.get('session-route-sess'), 'GET /v2/auth/signout must not delete session')
+
+    const routePost = await catchallOnRequest(makeRouteCtx('POST'))
+    assert.strictEqual(routePost.status, 200, 'demo route should handle POST /v2/auth/signout')
+    assert.deepStrictEqual(await routePost.json(), { ok: true })
+    assert.strictEqual(await routeKv.get('session-route-sess'), null, 'POST /v2/auth/signout should revoke KV session')
+    assertClearedCookie(routePost, 'session')
+
+    console.log('✔ Security Test 9 passed: signout() revokes KV session, clears HttpOnly cookies, and is wired in demo')
   }
 
   console.log('\nAll passkey security tests passed successfully!')

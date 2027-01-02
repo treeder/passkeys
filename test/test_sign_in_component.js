@@ -258,9 +258,112 @@ async function runSignInComponentTests() {
       assert(signInSource.includes(eventName), `sign-in.js dispatches ${eventName} event`)
     }
 
+    const signInButtonSource = await fs.readFile(
+      new URL('../public/components/sign-in-button.js', import.meta.url),
+      'utf8',
+    )
+    assert(signInSource.includes('async signOut()'), 'sign-in.js signOut() should be async')
+    assert(
+      signInSource.includes('await signOut({ baseURL: this.baseURL })'),
+      'sign-in.js should pass this.baseURL to await signOut()',
+    )
+    assert(signInButtonSource.includes("this.baseURL = '/auth'"), 'sign-in-button.js should default baseURL to /auth')
+    assert(
+      signInButtonSource.includes('signoutURL: { type: String }'),
+      'sign-in-button.js should expose signoutURL property',
+    )
+    assert(
+      signInButtonSource.includes('await signOut({'),
+      'sign-in-button.js should await signOut() with configured options',
+    )
+
     console.log(
       '✔ Sign-In Test 7 passed: sign-in.js and styles.js match UX, accessibility, and extensibility contracts',
     )
+  }
+
+  // 8. Client signOut helper resolves URLs, POSTs to signout endpoint, and performs legacy cookie cleanup
+  {
+    const { signOut, resolveSignoutURL } = await import('../public/js/signout.js')
+
+    assert.strictEqual(resolveSignoutURL(), '/auth/signout')
+    assert.strictEqual(resolveSignoutURL({}), '/auth/signout')
+    assert.strictEqual(resolveSignoutURL({ baseURL: '/v2/auth' }), '/v2/auth/signout')
+    assert.strictEqual(resolveSignoutURL({ baseURL: '/v2/auth/' }), '/v2/auth/signout')
+    assert.strictEqual(resolveSignoutURL({ baseURL: '' }), '/signout')
+    assert.strictEqual(resolveSignoutURL({ url: '/custom/logout', baseURL: '/auth' }), '/custom/logout')
+    assert.strictEqual(resolveSignoutURL({ signoutURL: '/alt/logout', baseURL: '/auth' }), '/alt/logout')
+    assert.strictEqual(resolveSignoutURL({ url: '   ', signoutURL: '/alt/logout', baseURL: '/auth' }), '/alt/logout')
+
+    const calls = []
+    const mockFetch = async (url, init) => {
+      calls.push({ url, init })
+      return Response.json({ ok: true })
+    }
+
+    const origWindow = globalThis.window
+    const origDocument = globalThis.document
+    const writtenCookies = []
+    globalThis.window = { location: { hostname: 'app.example.com' } }
+    globalThis.document = {
+      set cookie(val) {
+        writtenCookies.push(val)
+      },
+      get cookie() {
+        return writtenCookies.join('; ')
+      },
+    }
+
+    try {
+      // Options signature with baseURL and domainLevels
+      const res1 = await signOut({ baseURL: '/v2/auth', domainLevels: 2, fetch: mockFetch })
+      assert.strictEqual(res1.status, 200)
+      assert.strictEqual(calls.length, 1)
+      assert.strictEqual(calls[0].url, '/v2/auth/signout')
+      assert.strictEqual(calls[0].init.method, 'POST')
+      assert.strictEqual(calls[0].init.credentials, 'include')
+      assert(
+        writtenCookies[0].includes('session=;') &&
+          writtenCookies[0].includes('Domain=example.com') &&
+          writtenCookies[0].includes('SameSite=Lax'),
+        'signOut should perform best-effort legacy document.cookie cleanup with domainLevels',
+      )
+
+      // Default call uses /auth/signout and full hostname
+      await signOut({ fetch: mockFetch })
+      assert.strictEqual(calls[1].url, '/auth/signout')
+      assert(writtenCookies[1].includes('Domain=app.example.com'))
+
+      // Backwards-compatible positional domainLevels + options object
+      await signOut(2, { url: '/custom/signout', fetch: mockFetch })
+      assert.strictEqual(calls[2].url, '/custom/signout')
+      assert.strictEqual(calls[2].init.method, 'POST')
+      assert(writtenCookies[2].includes('Domain=example.com'))
+
+      // Network failure still performs best-effort legacy cookie cleanup without throwing
+      const failedRes = await signOut({
+        baseURL: '/v2/auth',
+        domainLevels: 2,
+        fetch: async () => {
+          throw new Error('network down')
+        },
+      })
+      assert.strictEqual(failedRes, null)
+      assert(writtenCookies[3].includes('Domain=example.com'))
+    } finally {
+      if (origWindow === undefined) {
+        delete globalThis.window
+      } else {
+        globalThis.window = origWindow
+      }
+      if (origDocument === undefined) {
+        delete globalThis.document
+      } else {
+        globalThis.document = origDocument
+      }
+    }
+
+    console.log('✔ Sign-In Test 8 passed: client signOut POSTs to server endpoint and cleans up legacy cookies')
   }
 
   console.log('\nAll sign-in component unit tests passed successfully!')

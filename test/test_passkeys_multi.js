@@ -317,6 +317,9 @@ async function runTests() {
     assert.strictEqual(verifyRes.headers.get('Cache-Control'), 'private, no-store')
 
     const newCookie = verifyRes.headers.get('Set-Cookie')
+    assert(newCookie.includes('HttpOnly'), 'emailVerify session cookie should set HttpOnly')
+    assert(newCookie.includes('Secure'), 'emailVerify session cookie should set Secure')
+    assert(newCookie.includes('SameSite=Lax'), 'emailVerify session cookie should set SameSite=Lax')
     const newSessionId = newCookie.match(/session=([^;]+)/)[1]
     assert.strictEqual(await kv.get(`email-token-${token}`), null, 'email token should be deleted after use')
 
@@ -570,18 +573,24 @@ async function runTests() {
 
     // layout.js header() with undefined or empty user omits user attribute
     const anonHeader = header({ user: undefined })
-    assert(anonHeader.includes('<sign-in-button></sign-in-button>'), 'anonymous header should omit user attribute')
+    assert(
+      anonHeader.includes('<sign-in-button baseURL="/v2/auth"></sign-in-button>'),
+      'anonymous header should omit user attribute',
+    )
     assert(!anonHeader.includes('user="{}"'), 'anonymous header must not emit user="{}"')
 
     const emptyUserHeader = header({ user: {} })
     assert(
-      emptyUserHeader.includes('<sign-in-button></sign-in-button>'),
+      emptyUserHeader.includes('<sign-in-button baseURL="/v2/auth"></sign-in-button>'),
       'empty user header should omit user attribute',
     )
     assert(!emptyUserHeader.includes('user="{}"'), 'empty user header must not emit user="{}"')
 
     const authHeader = header({ user: { id: 'u-1', email: 'u1@example.com' } })
-    assert(authHeader.includes('<sign-in-button user="'), 'authenticated header should serialize user attribute')
+    assert(
+      authHeader.includes('<sign-in-button baseURL="/v2/auth" user="'),
+      'authenticated header should serialize user attribute',
+    )
 
     // signin.js SSR output with undefined or empty user omits user attribute
     const rend = new Rend({ layout })
@@ -602,11 +611,18 @@ async function runTests() {
     const authSigninHtml = await authSigninRes.text()
     assert(authSigninHtml.includes('user="{&quot;id&quot;:&quot;u-1&quot;'), 'authenticated signin should include user')
 
-    // deleteCookies() clears both session and passkey_challenge
+    // deleteCookies() clears both session and passkey_challenge with matching security attributes
     const cleared = deleteCookies({ request: new Request('http://localhost:8787/signout') })
     assert(
-      cleared.some((c) => c.startsWith('session=;') && c.includes('Max-Age=0')),
-      'deleteCookies should expire session cookie',
+      cleared.some(
+        (c) =>
+          c.startsWith('session=;') &&
+          c.includes('Max-Age=0') &&
+          c.includes('HttpOnly') &&
+          c.includes('Secure') &&
+          c.includes('SameSite=Lax'),
+      ),
+      'deleteCookies should expire session cookie with HttpOnly, Secure, and SameSite=Lax',
     )
     assert(
       cleared.some(
